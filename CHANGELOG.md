@@ -2,6 +2,7 @@
 
 ## 1.4.1 — 2026-12
 
+- **Mac download fixed.** The README linked the Mac launcher on its own, and a browser saves a single downloaded file without permission to run, so double-clicking it failed. Mac users now download `BagBoard.zip`, which keeps the launcher runnable. The release also has a fresh `BagBoard.bat`, `BagBoard.zip` and `BagBoard-Installer.ps1` (the previous release download was still v1.2.0 from July).
 - **QR code on the pairing screen.** Pair your phone now shows a QR code for the computer's address, so you point the phone's camera at the screen instead of typing `192.168.1.20:8753`. The address is still shown underneath. The code is drawn by BagBoard itself (no library, nothing loaded from the internet) and is checked in `tests/test_qr.py` against an independent decoder at every size it can produce.
 
 ## 1.4.0 — 2026-12
