@@ -31,6 +31,7 @@ try:
     pc.wait_for_timeout(600)
     shown=pc.locator(".sheet [data-copynum]").first.get_attribute("data-copynum")
     check("computer shows the address to open on the phone", shown==LAN, [shown,LAN])
+    check("the pairing screen shows a QR code", pc.locator(".sheet svg.qr").count()==1)
     pc.evaluate("closeSheet()"); pc.wait_for_timeout(900)
     ctx=b.new_context(viewport={"width":390,"height":844}, user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1")
     ph=ctx.new_page(); perr=[]; ph.on("pageerror", lambda e: perr.append(str(e)[:300]))

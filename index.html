@@ -224,6 +224,7 @@ a{color:var(--acc);}
 .prow .pk{flex:0 0 38%;color:var(--t2);overflow-wrap:anywhere}
 .prow .pv{flex:1;min-width:0;overflow-wrap:anywhere}
 .prow a{color:var(--acc);text-decoration:none}
+svg.qr{border-radius:10px;max-width:100%;height:auto}
 </style>
 </head>
 <body>
@@ -241,7 +242,7 @@ a{color:var(--acc);}
    ============================================================ */
 
 /* ---------- storage ---------- */
-const VERSION="1.4.0";
+const VERSION="1.4.1";
 const SCHEMA=4;            /* bump when the saved data shape changes; add a step in migrate() */
 const KEY="BAGBOARD_V2";   /* storage key is stable across versions; migrate() upgrades in place */
 const DAY=864e5, HOUR=36e5;
@@ -1078,10 +1079,68 @@ function addMenu(){ sheet(`<h2>Add leads</h2>
   <button class="btn btn-block" data-act="importpaste" style="margin-bottom:10px">Paste a list</button>
   <button class="btn btn-block btn-sm btn-ghost" data-act="dedupe">Remove duplicate numbers</button>`); }
 
+/* ---------- QR code for pairing: byte mode, error correction L, versions 1-5 (up to 106 characters). No library. ---------- */
+function qrMatrix(text){
+  const bytes=Array.from(new TextEncoder().encode(String(text)));
+  const CAP=[0,17,32,53,78,106], DATA=[0,19,34,55,80,108], ECC=[0,7,10,15,20,26];
+  let v=1; while(v<=5&&bytes.length>CAP[v]) v++; if(v>5) return null;
+  const bits=[]; const put=(val,len)=>{ for(let i=len-1;i>=0;i--) bits.push((val>>i)&1); };
+  put(4,4); put(bytes.length,8); bytes.forEach(b=>put(b,8));
+  for(let i=0;i<4&&bits.length<DATA[v]*8;i++) bits.push(0);
+  while(bits.length%8) bits.push(0);
+  const data=[]; for(let i=0;i<bits.length;i+=8){ let b=0; for(let k=0;k<8;k++) b=(b<<1)|bits[i+k]; data.push(b); }
+  for(let pad=0xEC; data.length<DATA[v]; pad^=0xEC^0x11) data.push(pad);
+  /* Reed-Solomon over GF(256), polynomial 0x11D */
+  const EXP=[], LOG=[]; let x=1; for(let i=0;i<255;i++){ EXP[i]=x; LOG[x]=i; x<<=1; if(x&256) x^=0x11D; }
+  const mul=(a,b)=>(a&&b)?EXP[(LOG[a]+LOG[b])%255]:0;
+  let gen=[1]; for(let i=0;i<ECC[v];i++){ const nx=new Array(gen.length+1).fill(0); gen.forEach((g,j)=>{ nx[j]^=g; nx[j+1]^=mul(g,EXP[i]); }); gen=nx; }
+  const rem=new Array(ECC[v]).fill(0);
+  data.forEach(d=>{ const f=d^rem.shift(); rem.push(0); for(let i=0;i<rem.length;i++) rem[i]^=mul(gen[i+1],f); });
+  const cw=data.concat(rem);
+  /* function patterns */
+  const n=17+4*v, M=[], R=[]; for(let r=0;r<n;r++){ M.push(new Array(n).fill(false)); R.push(new Array(n).fill(false)); }
+  const set=(r,c,val)=>{ if(r<0||c<0||r>=n||c>=n) return; M[r][c]=!!val; R[r][c]=true; };
+  const finder=(r0,c0)=>{ for(let dr=-1;dr<=7;dr++) for(let dc=-1;dc<=7;dc++){
+    const ring=(dr>=0&&dr<=6&&(dc===0||dc===6))||(dc>=0&&dc<=6&&(dr===0||dr===6)), core=dr>=2&&dr<=4&&dc>=2&&dc<=4; set(r0+dr,c0+dc,ring||core); } };
+  finder(0,0); finder(0,n-7); finder(n-7,0);
+  if(v>=2){ const a=n-7; for(let dr=-2;dr<=2;dr++) for(let dc=-2;dc<=2;dc++) set(a+dr,a+dc,Math.max(Math.abs(dr),Math.abs(dc))!==1); }
+  for(let i=8;i<n-8;i++){ set(6,i,i%2===0); set(i,6,i%2===0); }
+  set(n-8,8,true);
+  for(let i=0;i<9;i++){ if(!R[8][i]) set(8,i,false); if(!R[i][8]) set(i,8,false); }
+  for(let i=0;i<8;i++){ if(!R[8][n-1-i]) set(8,n-1-i,false); if(!R[n-1-i][8]) set(n-1-i,8,false); }
+  /* data, in the zigzag from the bottom-right */
+  let bi=0; const bitAt=k=>k<cw.length*8?(cw[k>>3]>>(7-(k&7)))&1:0;
+  let up=true; for(let col=n-1;col>0;col-=2){ if(col===6) col--; for(let i=0;i<n;i++){ const r=up?n-1-i:i;
+    for(let k=0;k<2;k++){ const c=col-k; if(!R[r][c]) M[r][c]=bitAt(bi++)===1; } } up=!up; }
+  /* try all eight masks, keep the one a scanner reads most easily */
+  const MASK=[(r,c)=>(r+c)%2===0,(r,c)=>r%2===0,(r,c)=>c%3===0,(r,c)=>(r+c)%3===0,(r,c)=>(Math.floor(r/2)+Math.floor(c/3))%2===0,
+    (r,c)=>(r*c)%2+(r*c)%3===0,(r,c)=>((r*c)%2+(r*c)%3)%2===0,(r,c)=>((r+c)%2+(r*c)%3)%2===0];
+  const build=mk=>{ const m=M.map(row=>row.slice());
+    for(let r=0;r<n;r++) for(let c=0;c<n;c++) if(!R[r][c]&&MASK[mk](r,c)) m[r][c]=!m[r][c];
+    const f=(1<<3)|mk; let d=f<<10; for(let i=14;i>=10;i--) if((d>>i)&1) d^=0x537<<(i-10);
+    const fb=((f<<10)|d)^0x5412, bit=i=>((fb>>i)&1)===1;
+    for(let i=0;i<=5;i++) m[i][8]=bit(i); m[7][8]=bit(6); m[8][8]=bit(7); m[8][7]=bit(8);
+    for(let i=9;i<=14;i++) m[8][14-i]=bit(i);
+    for(let i=0;i<=7;i++) m[8][n-1-i]=bit(i);
+    for(let i=8;i<=14;i++) m[n-15+i][8]=bit(i);
+    m[n-8][8]=true; return m; };
+  const penalty=m=>{ let p=0, dark=0;
+    const line=get=>{ let run=1; for(let i=1;i<=n;i++){ if(i<n&&get(i)===get(i-1)) run++; else { if(run>=5) p+=run-2; run=1; } }
+      for(let i=0;i+10<n;i++){ const s=k=>get(i+k);
+        const core=o=>s(o)&&!s(o+1)&&s(o+2)&&s(o+3)&&s(o+4)&&!s(o+5)&&s(o+6);
+        if((core(0)&&!s(7)&&!s(8)&&!s(9)&&!s(10))||(core(4)&&!s(0)&&!s(1)&&!s(2)&&!s(3))) p+=40; } };
+    for(let r=0;r<n;r++){ line(i=>m[r][i]); line(i=>m[i][r]); for(let c=0;c<n;c++) if(m[r][c]) dark++; }
+    for(let r=0;r<n-1;r++) for(let c=0;c<n-1;c++){ const t=m[r][c]; if(t===m[r][c+1]&&t===m[r+1][c]&&t===m[r+1][c+1]) p+=3; }
+    return p+10*Math.floor(Math.abs(dark*100/(n*n)-50)/5); };
+  let best=null, bp=Infinity; for(let mk=0;mk<8;mk++){ const m=build(mk), pp=penalty(m); if(pp<bp){ bp=pp; best=m; } }
+  return best; }
+function qrSvg(text,px){ const m=qrMatrix(text); if(!m) return ""; const n=m.length, q=4, size=n+2*q; let d="";
+  for(let r=0;r<n;r++) for(let c=0;c<n;c++) if(m[r][c]) d+="M"+(c+q)+" "+(r+q)+"h1v1h-1z";
+  return `<svg class="qr" viewBox="0 0 ${size} ${size}" width="${px}" height="${px}" role="img" aria-label="QR code for this address" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`; }
 function connectSheet(){ const u=SHARE_URL;
   if(u){ sheet(`<h2>Pair your phone</h2>
     <div class="tiny muted" style="margin-bottom:14px">Your phone and this computer share <b>one live list</b> over Wi-Fi — dial on your phone and it updates here.</div>
-    <div class="lab" style="margin-bottom:6px">1 &middot; Open this address on your phone (same Wi-Fi)</div>
+    ${qrSvg(u,220)?`<div style="text-align:center;margin:2px 0 12px">${qrSvg(u,220)}</div><div class="lab" style="margin-bottom:6px">1 &middot; Point your phone's camera at the code (same Wi-Fi), or type this address</div>`:`<div class="lab" style="margin-bottom:6px">1 &middot; Open this address on your phone (same Wi-Fi)</div>`}
     <button class="copynum num" data-copynum="${esc(u)}" style="font-size:17px;width:100%;justify-content:center">${esc(u)} <span class="tiny" style="color:var(--acc)">copy</span></button>
     <div class="field" style="margin-top:16px"><label>2 &middot; The number you dial from (optional)</label><input id="dialfrom" type="tel" value="${esc(S.dialFrom||"")}" placeholder="Your phone number"/></div>
     <button class="btn btn-block btn-sm" data-act="savedialfrom">Save my dialing number</button>

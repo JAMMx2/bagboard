@@ -10,7 +10,7 @@ also double-click `Start-BagBoard-Windows.bat` to run it at http://localhost:875
 
 ## After changing `index.html`
 - `python3 tools/build-bat.py` so the one-file Windows launcher (`BagBoard.bat`) carries the same app.
-- `python3 tests/test_app.py`, `python3 tests/test_sync.py` and `python3 tests/test_connect.py`. They need Playwright (`pip install playwright && playwright install chromium`); the sync and pairing tests also need Ruby. They are for development only and are never loaded by the app.
+- `python3 tests/test_app.py`, `python3 tests/test_sync.py`, `python3 tests/test_connect.py` and `python3 tests/test_qr.py` (the last also needs `pip install zxing-cpp opencv-python-headless numpy`). They need Playwright (`pip install playwright && playwright install chromium`); the sync and pairing tests also need Ruby. They are for development only and are never loaded by the app.
 
 ## Guidelines
 - Keep it dependency-free and offline-only. All data stays in the browser's localStorage.
