@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0 — 2026-12-20
+
+### Changed
+- **New look.** Sharper corners, no pill shapes, hairline borders, sections grouped into cards, monospace numbers, and a calmer dark palette with one green accent.
+- Line icons (inline SVG) replace the text symbols in the header, bottom bar, search and empty states.
+- Home screen: goal, money and coach sit in their own cards; Rapid dial and Use on your phone share one row.
+- Visible keyboard focus on buttons and fields; reduced-motion setting is respected.
+
+No change to data, sync or features.
+
 ## 1.4.1 — 2026-12
 
 - **Mac download fixed.** The README linked the Mac launcher on its own, and a browser saves a single downloaded file without permission to run, so double-clicking it failed. Mac users now download `BagBoard.zip`, which keeps the launcher runnable. The release also has a fresh `BagBoard.bat`, `BagBoard.zip` and `BagBoard-Installer.ps1` (the previous release download was still v1.2.0 from July).
