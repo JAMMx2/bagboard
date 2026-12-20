@@ -5,7 +5,7 @@
 **A single-file call CRM. No login, no servers, no monthly fees.**
 Your leads live in your own browser; you dial them from your own phone.
 
-[![Download](https://img.shields.io/badge/Download-v1.4.0-2ea44f?style=for-the-badge)](https://github.com/JAMMx2/bagboard/releases/latest)
+[![Download](https://img.shields.io/badge/Download-v1.4.1-2ea44f?style=for-the-badge)](https://github.com/JAMMx2/bagboard/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=for-the-badge)](LICENSE)
 ![Single file](https://img.shields.io/badge/single_file-~114_KB-6b7280?style=for-the-badge)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-2ea44f?style=for-the-badge)
@@ -78,7 +78,7 @@ macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/JAMMx2/bagboard/mai
 Everything is stored in your browser's `localStorage` on the device you use — no accounts, no network calls, no tracking. Clearing your browser wipes it, so use **Settings -> Download backup** now and then. See [SECURITY.md](SECURITY.md) and the [security audit](AUDIT.md).
 
 ## Dial from your phone (pair it)
-Launch BagBoard with **BagBoard.bat** (or `server.ps1`; on a Mac, `Start-BagBoard-Mac.command` or `ruby server.rb`) and type **Y** at "Share on your Wi-Fi?". It prints an address like `http://192.168.1.20:8753`. Open that on your phone (same Wi-Fi) and:
+Launch BagBoard with **BagBoard.bat** (or `server.ps1`; on a Mac, `Start-BagBoard-Mac.command` or `ruby server.rb`) and type **Y** at "Share on your Wi-Fi?". It prints an address like `http://192.168.1.20:8753`. In BagBoard, open **Pair your phone** and point your phone's camera at the QR code (or type the address) on the same Wi-Fi, and:
 
 - You dial the **same leads** as the computer with **your own number** (no VoIP, no fees). In a Power Session, **Auto-call next lead** starts each call for you. A phone will not place a call without a tap, so an iPhone asks and you press **Call**; an Android phone opens its dialer with the number filled in. BagBoard cannot see whether the call connected, so you tap the outcome yourself.
 - Both devices can work at the same time. Changes are **merged**, not overwritten: the newest change to a lead wins, call logs from both devices are kept, and a delete on one device stays deleted on the other.
