@@ -32,7 +32,7 @@ try:
     pc.evaluate("""()=>{ S.callWindow={start:0,end:24}; importText('First,Last,Mobile\\nAnn,One,2105550001\\nBob,Two,2105550002\\nCy,Three,2105550003'); save(); render(); }""")
     pc.wait_for_timeout(1500)
     ph=mk(True); ph.goto(URL); ph.wait_for_timeout(1500)
-    ph.evaluate("window.callLead=function(){}")
+    ph.evaluate("()=>{ window.callLead=function(){}; }")
     check("1. phone opens with the computer's leads", [x[0] for x in ph.evaluate(SNAP)["leads"]]==["Ann","Bob","Cy"], ph.evaluate(SNAP))
     # 2. both work at once: phone in a session, computer imports + edits
     ph.evaluate("startSession({})"); ph.wait_for_timeout(300)

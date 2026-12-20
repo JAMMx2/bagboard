@@ -314,6 +314,12 @@ const SYNC=!!window.BB_STORE; const STORE=window.BB_STORE||"/api/state";
 const SETTINGS_KEYS=["agent","dialFrom","targets","textTemplates","scripts","callWindow","showScript"];
 const TOMB_KEEP=90*24*3600*1000;
 let _pushT=null, _pulling=false, _dirty=false, _pushFails=0, _lastRemote="", _seen=null;
+/* connection to the computer running BagBoard: "ok", "off" (can't reach it), "auth" (it was restarted; this page holds an old link) */
+let _net=SYNC?"wait":"none";
+function setNet(v){ if(_net===v) return; const was=_net; _net=v; if(was!=="wait"&&!syncBusy()) render(); }
+function authLost(){ setNet("auth"); if(syncBusy()) return; let last=0; try{ last=parseInt(sessionStorage.getItem("BB_RELOAD"))||0; }catch(e){}
+  if(Date.now()-last<60000) return; /* reloaded a moment ago and it didn't help: show the notice instead of looping */
+  try{ sessionStorage.setItem("BB_RELOAD",String(Date.now())); }catch(e){} location.reload(); }
 /* order-independent JSON, so two devices agree on "same data" whatever order the keys arrived in */
 function canon(x){ if(x===null||typeof x!=="object"){ const j=JSON.stringify(x); return j===undefined?"null":j; }
   if(Array.isArray(x)) return "["+x.map(canon).join(",")+"]";
@@ -367,13 +373,15 @@ function mergeState(local,remote){ const out=Object.assign({},local);
 function pushState(){ if(!SYNC||!_dirty) return; const body=JSON.stringify(S); _dirty=false;
   const again=function(){ _dirty=true; _pushFails++; clearTimeout(_pushT); _pushT=setTimeout(pushState,Math.min(15000,2000*_pushFails)); };
   try{ fetch(STORE,{method:"POST",headers:{"Content-Type":"application/json"},body:body})
-    .then(function(r){ if(r&&r.ok){ _pushFails=0; if(!_dirty) _lastRemote=body; } else again(); }).catch(again); }catch(e){ again(); } }
+    .then(function(r){ if(r&&r.ok){ _pushFails=0; setNet("ok"); if(!_dirty) _lastRemote=body; } else { again(); if(r&&r.status===403) authLost(); else setNet("off"); } })
+    .catch(function(){ again(); setNet("off"); }); }catch(e){ again(); } }
 function schedulePush(){ if(!SYNC) return; clearTimeout(_pushT); _pushT=setTimeout(pushState,500); }
 function syncBusy(){ const ov=document.getElementById("overlay"); if(session||(ov&&ov.innerHTML.trim())) return true;
   const ae=document.activeElement; return !!(ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)); } /* never re-draw under a call, a panel, or typing */
 function adopt(merged){ S=merged; observe(); _undo=null; try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(e){} }
 async function pullState(){ if(!SYNC||syncBusy()) return;
-  try{ const r=await fetch(STORE,{cache:"no-store"}); if(!r.ok) return; const txt=await r.text();
+  try{ let r=null; try{ r=await fetch(STORE,{cache:"no-store"}); }catch(e){ setNet("off"); return; }
+    if(r.status===403){ authLost(); return; } if(!r.ok){ setNet("off"); return; } setNet("ok"); const txt=await r.text();
     if(txt===_lastRemote||syncBusy()) return;
     let d=null; try{ d=JSON.parse(txt); }catch(e){ return; }
     if(!d||!Array.isArray(d.leads)){ _lastRemote=txt; if(S.leads.length||S.calls.length){ _dirty=true; schedulePush(); } return; }
@@ -382,7 +390,8 @@ async function pullState(){ if(!SYNC||syncBusy()) return;
     if(stateSig(remote)!==after){ _dirty=true; schedulePush(); } else if(!_dirty){ _lastRemote=txt; }
   }catch(e){} }
 async function bootSync(){ let d=null, txt="";
-  try{ const r=await fetch(STORE,{cache:"no-store"}); if(r.ok){ txt=await r.text(); d=JSON.parse(txt); } }catch(e){ d=null; }
+  let st=0; try{ const r=await fetch(STORE,{cache:"no-store"}); st=r.status; if(r.ok){ txt=await r.text(); d=JSON.parse(txt); } }catch(e){ d=null; }
+  _net=st===403?"auth":(st>=200&&st<300)?"ok":"off";
   if(d&&Array.isArray(d.leads)){ const remote=normalize(d);
     const merged=(_legacyLocal&&remote.leads.length)?remote:normalize(mergeState(S,remote));
     adopt(merged); if(stateSig(remote)!==stateSig(S)) _dirty=true; else _lastRemote=txt; }
@@ -632,7 +641,12 @@ function header(){
 }
 function dataLocationLabel(){ try{ if(location.protocol==="file:") return "this browser (local file)"; return location.host||"this browser"; }catch(e){ return "this browser"; } }
 function backupDue(){ return S.leads.length>0 && (!S.lastBackup || (Date.now()-S.lastBackup)>7*DAY) && (!S.backupSnooze || Date.now()>S.backupSnooze); }
-function noticeBar(){
+function syncNotice(){ if(!SYNC) return "";
+  if(_net==="off") return `<div class="notice warn"><div class="nt"><b>Can't reach your computer.</b> Keep working: everything is saved on this device and syncs as soon as BagBoard is running there again.</div></div>`;
+  if(_net==="auth") return `<div class="notice warn"><div class="nt"><b>BagBoard was restarted on your computer.</b> Reload this page to link up again. Your work on this device is kept.</div><button class="btn btn-sm" data-reload="1" style="margin:0 4px;padding:5px 11px">Reload</button></div>`;
+  if(_net==="ok"&&!IS_DESKTOP&&!devGet().linkedSeen) return `<div class="notice"><div class="nt"><b>Linked to your computer.</b> Leads, calls and profiles sync both ways. Start a Power Session to dial.</div><button class="nx" data-linkedseen="1" aria-label="Dismiss">✕</button></div>`;
+  return ""; }
+function noticeBar(){ const sn=syncNotice(); if(sn) return sn;
   if(SHARE_URL && !S.noticeDismissed){
     return `<div class="notice warn"><div class="nt">You're on a <b>shared address</b> (${esc(dataLocationLabel())}). Your leads save here, on this device — if this address changes, back up first from Settings.</div><button class="nx" data-act="dismissnotice" aria-label="Dismiss">✕</button></div>`;
   }
@@ -1290,6 +1304,8 @@ document.addEventListener("visibilitychange",function(){ if(document.visibilityS
 function bindExtra(root){
   root.querySelectorAll("[data-adddetail]").forEach(b=>b.onclick=()=>detailSheet(b.dataset.adddetail));
   root.querySelectorAll("[data-savedetail]").forEach(b=>b.onclick=()=>saveDetail(b.dataset.savedetail));
+  root.querySelectorAll("[data-reload]").forEach(b=>b.onclick=()=>location.reload());
+  root.querySelectorAll("[data-linkedseen]").forEach(b=>b.onclick=()=>{ devSet("linkedSeen",true); render(); });
   root.querySelectorAll("[data-autodial]").forEach(b=>b.onclick=()=>{ devSet("autoDial",!autoDialOn()); renderDialer(); toast(autoDialOn()?"Auto-call is on: each new lead starts its own call.":"Auto-call is off: tap Call for each lead."); }); }
 
 /* ---------- export / backup / restore ---------- */

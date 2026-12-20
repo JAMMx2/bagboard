@@ -14,10 +14,11 @@ BagBoard is a dial CRM for any business that works a phone list. Nothing in it a
   - `Company Name` is no longer mistaken for a person's name.
 - **Phone dialing: Auto-call next lead.** In a Power Session on a phone, each new lead starts its own call. The phone asks and you press Call; when you come back, the outcome buttons are in view; tap one and the next lead dials. It will not auto-dial a lead outside your calling hours, and it stands down when you choose to send the follow-up text. Switch it off on the dial screen (the setting is per device).
 - **Phone sync no longer loses work.** Before, each device overwrote the shared list with its own copy, so a computer import could vanish when the phone logged a call (reproduced in `tests/test_sync.py` against 1.3.0). Now the two copies are merged: newest change to a lead wins, call logs are combined, deletes and undos stick on both devices, a settings edit is not reverted by the other device, and a device that was offline merges its work when it reconnects.
+- **Pairing you can see.** A phone that opens the computer's address is told it is linked. If the computer is closed or out of reach, the phone says so and keeps working; everything is saved on the phone and syncs when the computer is back. If BagBoard is restarted on the computer, open pages relink by themselves (before, they kept a dead link and silently stopped syncing).
 - **Mac support.** `server.rb` and `Start-BagBoard-Mac.command` (from PR #1) give Macs the same local server and phone sync as Windows.
 - **Removed: call scripts.** The script panel on the dial screen and the script editor in Settings are gone; the profile takes that space. Script text already saved in your data is left untouched.
 - **Data version 4.** Older data and backups upgrade in place.
-- **Developer:** `tools/build-bat.py` rebuilds `BagBoard.bat` from `index.html`; `tests/` holds browser tests for import, profiles, auto-call and two-device sync.
+- **Developer:** `tools/build-bat.py` rebuilds `BagBoard.bat` from `index.html`; `tests/` holds browser tests for import, profiles, auto-call, two-device sync and phone pairing.
 
 Not in this release: the per-source stats and calendar (.ics) export from the August branch (PR #2). This release has not been run on a real Windows PC, Mac or iPhone; see the PR notes.
 
