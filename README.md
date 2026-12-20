@@ -52,7 +52,7 @@ macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/JAMMx2/bagboard/mai
 
 **Windows (easiest):** download **[`BagBoard.bat`](https://github.com/JAMMx2/bagboard/releases/latest/download/BagBoard.bat)** and **double-click it**. That's the whole setup — it launches and opens in your browser. No unzip, no install, no admin. *(If Windows shows a "protected your PC" box the first time, click **More info -> Run anyway**.)*
 
-**Any computer or phone:** download **[index.html](https://github.com/JAMMx2/bagboard/raw/main/index.html)** and open it in any browser — that's the entire app.
+**Any computer or phone:** open **[jammx2.github.io/bagboard](https://jammx2.github.io/bagboard/)**, or download **[index.html](https://github.com/JAMMx2/bagboard/raw/main/index.html)** and open it in any browser — that's the entire app. Your leads are saved in that browser; pairing a phone with a computer needs the launcher above.
 
 **Whole project (developers):** grab **[the latest release](https://github.com/JAMMx2/bagboard/releases/latest)** (`BagBoard.zip`) or clone the repo. `SETUP-GUIDE.md` has step-by-step instructions.
 
