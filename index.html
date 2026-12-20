@@ -219,6 +219,11 @@ a{color:var(--acc);}
 .sheet .btn:focus-visible,.sheet input:focus-visible,.sheet textarea:focus-visible,.sheet select:focus-visible{outline:2px solid var(--acc);outline-offset:1px;}
 .due-now{display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px 12px;border:1px solid rgba(214,115,107,.35);border-radius:10px;}
 .due-now .c{color:var(--red);font-weight:650;font-size:13px;}
+/* v1.4: client profile rows */
+.prow{display:flex;gap:10px;padding:6px 0;border-top:1px solid var(--ln);font-size:13px;line-height:1.45}
+.prow .pk{flex:0 0 38%;color:var(--t2);overflow-wrap:anywhere}
+.prow .pv{flex:1;min-width:0;overflow-wrap:anywhere}
+.prow a{color:var(--acc);text-decoration:none}
 </style>
 </head>
 <body>
@@ -236,8 +241,8 @@ a{color:var(--acc);}
    ============================================================ */
 
 /* ---------- storage ---------- */
-const VERSION="1.3.0";
-const SCHEMA=3;            /* bump when the saved data shape changes; add a step in migrate() */
+const VERSION="1.4.0";
+const SCHEMA=4;            /* bump when the saved data shape changes; add a step in migrate() */
 const KEY="BAGBOARD_V2";   /* storage key is stable across versions; migrate() upgrades in place */
 const DAY=864e5, HOUR=36e5;
 function blankState(){
@@ -245,11 +250,11 @@ function blankState(){
     v:SCHEMA,
     agent:"You", leads:[], calls:[],
     streak:{count:0,last:""}, bests:{dayDials:0,streak:0,combo:0}, sound:true,
-    lastBackup:0, backupSnooze:0, noticeDismissed:false, dialFrom:"", updatedAt:0,
+    lastBackup:0, backupSnooze:0, noticeDismissed:false, dialFrom:"", updatedAt:0, settingsAt:0, tomb:{leads:{},calls:{}},
     targets:{dials:30,contacts:8,appts:2},
     callWindow:{start:8,end:21}, showScript:true,
     scripts:{
-      open:"Hi {first}, this is {agent}. You'd asked for some information on {product} — I'm the one who handles that. Do you have two minutes so I can ask you a couple of quick questions and see what you qualify for?",
+      open:"Hi {first}, this is {agent}. You'd asked for some information on {product} — I'm the one who handles that. Do you have two minutes so I can ask you a couple of quick questions and point you the right way?",
       callback:"Hi {first}, it's {agent} — you asked me to call you back about {product}. Is now still a good time?",
       appt:"Hi {first}, {agent} here. Just confirming our appointment — I'll have a few options ready for you. Anything you'd like me to look at before then?",
       quoted:"Hi {first}, it's {agent}. You've had a chance to look over the {product} quote — what questions came up? Let's get this wrapped up for you."
@@ -290,27 +295,114 @@ function migrate(st,b){ let v=parseInt(st.v)||1;
   st.callWindow.start=Math.min(23,Math.max(0,parseInt(st.callWindow.start))||0); st.callWindow.end=Math.min(24,Math.max(1,parseInt(st.callWindow.end)||21));
   if(typeof st.showScript!=="boolean") st.showScript=true;
   st.leads.forEach(l=>{ if(!Array.isArray(l.tags)) l.tags=[]; l.tags=l.tags.map(t=>String(t).trim()).filter(Boolean); });
+  /* v4: client profile + your own fields on every lead; sync bookkeeping (who changed what, what was deleted) */
+  st.leads.forEach(l=>{ if(!l.profile||typeof l.profile!=="object"||Array.isArray(l.profile)) l.profile={};
+    if(!l.fields||typeof l.fields!=="object"||Array.isArray(l.fields)) l.fields={}; });
+  if(!st.tomb||typeof st.tomb!=="object") st.tomb={leads:{},calls:{}};
+  ["leads","calls"].forEach(g=>{ if(!st.tomb[g]||typeof st.tomb[g]!=="object") st.tomb[g]={}; });
+  st.settingsAt=parseInt(st.settingsAt)||0;
   st.v=SCHEMA; return st; }
+let _legacyLocal=false; /* true when this device's saved data predates v4 (no delete markers): first sync adopts the shared list as-is */
 let S=load();
-function load(){ try{ const r=localStorage.getItem(KEY); if(r) return normalize(JSON.parse(r)); }catch(e){} return blankState(); }
+function load(){ try{ const r=localStorage.getItem(KEY); if(r){ const raw=JSON.parse(r); _legacyLocal=(parseInt(raw&&raw.v)||1)<4; return normalize(raw); } }catch(e){} return blankState(); }
 let _saveWarned=false;
-function save(){ S.updatedAt=Date.now(); try{ localStorage.setItem(KEY,JSON.stringify(S)); _saveWarned=false; }catch(e){ if(!_saveWarned){ _saveWarned=true; try{ toast("Couldn't save — storage may be full or disabled. Download a backup."); }catch(_){} } } schedulePush(); }
-/* ---------- shared store: file-backed DB via the BagBoard server + live sync to your phone ---------- */
+function save(){ if(stampChanges()) _dirty=true; S.updatedAt=Date.now(); try{ localStorage.setItem(KEY,JSON.stringify(S)); _saveWarned=false; }catch(e){ if(!_saveWarned){ _saveWarned=true; try{ toast("Couldn't save — storage may be full or disabled. Download a backup."); }catch(_){} } } schedulePush(); }
+/* ---------- shared store: file-backed DB via the BagBoard server + live sync to your phone ----------
+   Two devices work one list. Nothing is overwritten wholesale: every lead carries the time it last changed (_m),
+   deletes leave a marker (S.tomb), and a sync MERGES the two copies. Newest change to a lead wins; call logs union. */
 const SYNC=!!window.BB_STORE; const STORE=window.BB_STORE||"/api/state";
-let _pushT=null, _pulling=false, _lastSig="";
-function stateSig(x){ try{ return JSON.stringify([x.agent,x.dialFrom,x.targets,x.textTemplates,x.scripts,x.callWindow,x.leads,x.calls,x.streak,x.bests]); }catch(e){ return Math.random()+""; } }
-function pushState(){ if(!SYNC) return; const sig=stateSig(S); if(sig===_lastSig) return; _lastSig=sig;
-  try{ fetch(STORE,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(S)}).catch(function(){}); }catch(e){} }
+const SETTINGS_KEYS=["agent","dialFrom","targets","textTemplates","scripts","callWindow","showScript"];
+const TOMB_KEEP=90*24*3600*1000;
+let _pushT=null, _pulling=false, _dirty=false, _pushFails=0, _lastRemote="", _seen=null;
+/* connection to the computer running BagBoard: "ok", "off" (can't reach it), "auth" (it was restarted; this page holds an old link) */
+let _net=SYNC?"wait":"none";
+function setNet(v){ if(_net===v) return; const was=_net; _net=v; if(was!=="wait"&&!syncBusy()) render(); }
+function authLost(){ setNet("auth"); if(syncBusy()) return; let last=0; try{ last=parseInt(sessionStorage.getItem("BB_RELOAD"))||0; }catch(e){}
+  if(Date.now()-last<60000) return; /* reloaded a moment ago and it didn't help: show the notice instead of looping */
+  try{ sessionStorage.setItem("BB_RELOAD",String(Date.now())); }catch(e){} location.reload(); }
+/* order-independent JSON, so two devices agree on "same data" whatever order the keys arrived in */
+function canon(x){ if(x===null||typeof x!=="object"){ const j=JSON.stringify(x); return j===undefined?"null":j; }
+  if(Array.isArray(x)) return "["+x.map(canon).join(",")+"]";
+  return "{"+Object.keys(x).sort().filter(k=>x[k]!==undefined).map(k=>JSON.stringify(k)+":"+canon(x[k])).join(",")+"}"; }
+function callKey(c){ return (c&&c.at||"")+"|"+(c&&c.leadId||"")+"|"+(c&&c.outcome||""); }
+function leadSig(l){ const c=Object.assign({},l); delete c._m; return canon(c); }
+function settingsSig(x){ return canon(SETTINGS_KEYS.map(k=>x[k])); }
+function miscSig(x){ return canon([x.streak,x.bests]); }
+function stateSig(x){ return canon([SETTINGS_KEYS.map(k=>x[k]),x.settingsAt||0,(x.leads||[]).slice().sort((p,q)=>String(p.id)<String(q.id)?-1:1),
+  (x.calls||[]).map(c=>[callKey(c),c]).sort((p,q)=>p[0]<q[0]?-1:1),x.streak,x.bests,x.tomb]); }
+/* remember what the data looked like, so the next save can tell what the user changed */
+function observe(){ _seen={leads:Object.create(null),calls:Object.create(null),settings:settingsSig(S),misc:miscSig(S)};
+  S.leads.forEach(l=>{ if(l&&l.id) _seen.leads[l.id]=leadSig(l); }); S.calls.forEach(c=>{ _seen.calls[callKey(c)]=1; }); }
+/* called by save(): time-stamp every lead that changed, mark deletes, note settings edits. Returns true if anything synced changed. */
+function stampChanges(){ if(!_seen){ observe(); return false; } const now=Date.now(); let changed=false;
+  if(!S.tomb||typeof S.tomb!=="object") S.tomb={leads:{},calls:{}}; if(!S.tomb.leads) S.tomb.leads={}; if(!S.tomb.calls) S.tomb.calls={};
+  const ids=Object.create(null);
+  S.leads.forEach(l=>{ if(!l||!l.id) return; ids[l.id]=1; if(_seen.leads[l.id]!==leadSig(l)){ l._m=now; delete S.tomb.leads[l.id]; changed=true; } });
+  Object.keys(_seen.leads).forEach(id=>{ if(!ids[id]){ S.tomb.leads[id]=now; changed=true; } });
+  const ck=Object.create(null);
+  S.calls.forEach(c=>{ const k=callKey(c); ck[k]=1; if(!_seen.calls[k]){ changed=true; if(S.tomb.calls[k]>0) S.tomb.calls[k]=-now; } }); /* negative = brought back (undo) */
+  Object.keys(_seen.calls).forEach(k=>{ if(!ck[k]){ S.tomb.calls[k]=now; changed=true; } });
+  if(settingsSig(S)!==_seen.settings){ S.settingsAt=now; changed=true; }
+  if(miscSig(S)!==_seen.misc) changed=true;
+  observe(); return changed; }
+function pick(a,b){ return canon(a)>=canon(b)?a:b; } /* a tie-break both devices compute the same way */
+function mergeTomb(a,b){ const out={leads:{},calls:{}}, cut=Date.now()-TOMB_KEEP;
+  [a,b].forEach(t=>{ if(!t||typeof t!=="object") return; ["leads","calls"].forEach(g=>{ const m=t[g]||{};
+    Object.keys(m).forEach(k=>{ const v=+m[k]||0; if(Math.abs(v)>cut&&Math.abs(v)>Math.abs(out[g][k]||0)) out[g][k]=v; }); }); });
+  return out; }
+function mergeState(local,remote){ const out=Object.assign({},local);
+  const ls=local.settingsAt||0, rs=remote.settingsAt||0;
+  const src=rs>ls?remote:rs<ls?local:(settingsSig(remote)>settingsSig(local)?remote:local);
+  SETTINGS_KEYS.forEach(k=>{ out[k]=src[k]; }); out.settingsAt=Math.max(ls,rs);
+  const lb=local.bests||{}, rb=remote.bests||{};
+  out.bests={dayDials:Math.max(lb.dayDials||0,rb.dayDials||0),streak:Math.max(lb.streak||0,rb.streak||0),combo:Math.max(lb.combo||0,rb.combo||0)};
+  const lk=local.streak||{count:0,last:""}, rk=remote.streak||{count:0,last:""};
+  out.streak=(String(rk.last||"")>String(lk.last||"")||(String(rk.last||"")===String(lk.last||"")&&(rk.count||0)>(lk.count||0)))?rk:lk;
+  out.lastBackup=Math.max(local.lastBackup||0,remote.lastBackup||0);
+  out.tomb=mergeTomb(local.tomb,remote.tomb);
+  const map=Object.create(null), order=[];
+  (local.leads||[]).forEach(l=>{ if(l&&l.id){ map[l.id]=l; order.push(l.id); } });
+  (remote.leads||[]).forEach(r=>{ if(!r||!r.id) return; const cur=map[r.id];
+    if(!cur){ map[r.id]=r; order.push(r.id); } else { const cm=cur._m||0, rm=r._m||0; map[r.id]=rm>cm?r:rm<cm?cur:pick(cur,r); } });
+  out.leads=order.map(id=>map[id]).filter(l=>{ const t=out.tomb.leads[l.id]||0; return !(t>0&&t>=(l._m||0)); });
+  const cm=Object.create(null);
+  (local.calls||[]).concat(remote.calls||[]).forEach(c=>{ if(!c||typeof c!=="object") return; const k=callKey(c); cm[k]=cm[k]?pick(cm[k],c):c; });
+  out.calls=Object.keys(cm).filter(k=>!(out.tomb.calls[k]>0)).map(k=>cm[k]).sort((x,y)=>new Date(y.at)-new Date(x.at));
+  out.updatedAt=Math.max(local.updatedAt||0,remote.updatedAt||0);
+  return out; }
+function pushState(){ if(!SYNC||!_dirty) return; const body=JSON.stringify(S); _dirty=false;
+  const again=function(){ _dirty=true; _pushFails++; clearTimeout(_pushT); _pushT=setTimeout(pushState,Math.min(15000,2000*_pushFails)); };
+  try{ fetch(STORE,{method:"POST",headers:{"Content-Type":"application/json"},body:body})
+    .then(function(r){ if(r&&r.ok){ _pushFails=0; setNet("ok"); if(!_dirty) _lastRemote=body; } else { again(); if(r&&r.status===403) authLost(); else setNet("off"); } })
+    .catch(function(){ again(); setNet("off"); }); }catch(e){ again(); } }
 function schedulePush(){ if(!SYNC) return; clearTimeout(_pushT); _pushT=setTimeout(pushState,500); }
-async function pullState(){ if(!SYNC) return; const ov=document.getElementById("overlay"); if(session||(ov&&ov.innerHTML.trim())) return;
-  try{ const r=await fetch(STORE,{cache:"no-store"}); if(!r.ok) return; const d=await r.json();
-    if(d&&Array.isArray(d.leads)&&(d.updatedAt||0)>(S.updatedAt||0)&&stateSig(d)!==stateSig(S)){
-      S=normalize(d); _lastSig=stateSig(S); try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(e){} render(); } }catch(e){} }
-async function bootSync(){ let remote=null; try{ const r=await fetch(STORE,{cache:"no-store"}); if(r.ok) remote=await r.json(); }catch(e){}
-  if(remote&&Array.isArray(remote.leads)&&remote.leads.length){ S=normalize(remote); try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(e){} _lastSig=stateSig(S); }
-  else { _lastSig=""; }
-  render();
+function syncBusy(){ const ov=document.getElementById("overlay"); if(session||(ov&&ov.innerHTML.trim())) return true;
+  const ae=document.activeElement; return !!(ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)); } /* never re-draw under a call, a panel, or typing */
+function adopt(merged){ S=merged; observe(); _undo=null; try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(e){} }
+async function pullState(){ if(!SYNC||syncBusy()) return;
+  try{ let r=null; try{ r=await fetch(STORE,{cache:"no-store"}); }catch(e){ setNet("off"); return; }
+    if(r.status===403){ authLost(); return; } if(!r.ok){ setNet("off"); return; } setNet("ok"); const txt=await r.text();
+    if(txt===_lastRemote||syncBusy()) return;
+    let d=null; try{ d=JSON.parse(txt); }catch(e){ return; }
+    if(!d||!Array.isArray(d.leads)){ _lastRemote=txt; if(S.leads.length||S.calls.length){ _dirty=true; schedulePush(); } return; }
+    const remote=normalize(d), before=stateSig(S), merged=normalize(mergeState(S,remote)), after=stateSig(merged);
+    if(after!==before){ adopt(merged); render(); }
+    if(stateSig(remote)!==after){ _dirty=true; schedulePush(); } else if(!_dirty){ _lastRemote=txt; }
+  }catch(e){} }
+async function bootSync(){ let d=null, txt="";
+  let st=0; try{ const r=await fetch(STORE,{cache:"no-store"}); st=r.status; if(r.ok){ txt=await r.text(); d=JSON.parse(txt); } }catch(e){ d=null; }
+  _net=st===403?"auth":(st>=200&&st<300)?"ok":"off";
+  if(d&&Array.isArray(d.leads)){ const remote=normalize(d);
+    const merged=(_legacyLocal&&remote.leads.length)?remote:normalize(mergeState(S,remote));
+    adopt(merged); if(stateSig(remote)!==stateSig(S)) _dirty=true; else _lastRemote=txt; }
+  else if(S.leads.length||S.calls.length){ _dirty=true; }
+  _legacyLocal=false; render(); schedulePush();
   setInterval(function(){ if(_pulling) return; _pulling=true; Promise.resolve(pullState()).finally(function(){ _pulling=false; }); }, 4000); }
+/* per-device preferences (never synced): a phone and a computer want different things */
+const DEVICE_KEY="BAGBOARD_DEVICE";
+function devGet(){ try{ return JSON.parse(localStorage.getItem(DEVICE_KEY))||{}; }catch(e){ return {}; } }
+function devSet(k,v){ const d=devGet(); d[k]=v; try{ localStorage.setItem(DEVICE_KEY,JSON.stringify(d)); }catch(e){} }
+observe();
 const uid=()=>"L"+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 
 /* ---------- helpers ---------- */
@@ -466,7 +558,7 @@ const NPC={ name:"Vinny",
     return `${dials} of ${t} dials done. ${q.length} queued — keep the rhythm going.`; },
   fill(tpl,l){ return String(tpl||"").replace(/\{first\}/g,l.first||"there").replace(/\{last\}/g,l.last||"").replace(/\{agent\}/g,S.agent||"me").replace(/\{product\}/g,l.product||"your offer"); },
   text(l,ocId){ const tpl=S.textTemplates[ocId]||S.textTemplates.generic; return this.fill(tpl,l); },
-  /* call script keyed by where the lead is in the pipeline */
+  /* call scripts were removed from the screens in 1.4; saved script text is kept in the data, untouched */
   scriptKey(l){ return ({callback:"callback",appt:"appt",quoted:"quoted"})[l.stage]||"open"; },
   script(l){ const k=this.scriptKey(l); return this.fill((S.scripts||{})[k]||"",l); }
 };
@@ -549,7 +641,12 @@ function header(){
 }
 function dataLocationLabel(){ try{ if(location.protocol==="file:") return "this browser (local file)"; return location.host||"this browser"; }catch(e){ return "this browser"; } }
 function backupDue(){ return S.leads.length>0 && (!S.lastBackup || (Date.now()-S.lastBackup)>7*DAY) && (!S.backupSnooze || Date.now()>S.backupSnooze); }
-function noticeBar(){
+function syncNotice(){ if(!SYNC) return "";
+  if(_net==="off") return `<div class="notice warn"><div class="nt"><b>Can't reach your computer.</b> Keep working: everything is saved on this device and syncs as soon as BagBoard is running there again.</div></div>`;
+  if(_net==="auth") return `<div class="notice warn"><div class="nt"><b>BagBoard was restarted on your computer.</b> Reload this page to link up again. Your work on this device is kept.</div><button class="btn btn-sm" data-reload="1" style="margin:0 4px;padding:5px 11px">Reload</button></div>`;
+  if(_net==="ok"&&!IS_DESKTOP&&!devGet().linkedSeen) return `<div class="notice"><div class="nt"><b>Linked to your computer.</b> Leads, calls and profiles sync both ways. Start a Power Session to dial.</div><button class="nx" data-linkedseen="1" aria-label="Dismiss">✕</button></div>`;
+  return ""; }
+function noticeBar(){ const sn=syncNotice(); if(sn) return sn;
   if(SHARE_URL && !S.noticeDismissed){
     return `<div class="notice warn"><div class="nt">You're on a <b>shared address</b> (${esc(dataLocationLabel())}). Your leads save here, on this device — if this address changes, back up first from Settings.</div><button class="nx" data-act="dismissnotice" aria-label="Dismiss">✕</button></div>`;
   }
@@ -637,7 +734,7 @@ function leadListData(){
   let list=S.leads.slice();
   const term=leadSearch.trim().toLowerCase();
   if(term){ const td=digits(term); list=list.filter(l=>{
-    const hay=((l.first||"")+" "+(l.last||"")+" "+(l.product||"")+" "+(l.company||"")+" "+(l.source||"")+" "+(l.tags||[]).map(t=>"#"+t).join(" ")+" "+leadState(l)).toLowerCase();
+    const hay=((l.first||"")+" "+(l.last||"")+" "+(l.product||"")+" "+(l.company||"")+" "+(l.source||"")+" "+(l.tags||[]).map(t=>"#"+t).join(" ")+" "+leadState(l)+" "+Object.values(l.profile||{}).join(" ")+" "+Object.keys(l.fields||{}).map(k=>k+" "+l.fields[k]).join(" ")).toLowerCase();
     return hay.indexOf(term)>=0 || (td&&digits(l.phone).indexOf(td)>=0); }); }
   if(leadTag) list=list.filter(l=>(l.tags||[]).includes(leadTag));
   if(leadStateF) list=list.filter(l=>leadState(l)===leadStateF);
@@ -700,6 +797,7 @@ function viewLead(){ const l=S.leads.find(x=>x.id===openLeadId); if(!l){ go("lea
       <button class="btn btn-text btn-block" data-textmenu="${l.id}">${TEXT_LBL}</button>
     </div>
   </div>
+  ${profileCard(l,"margin-top:12px")}
   ${l.apptAt?`<div class="card" style="margin-top:12px"><div class="row"><div class="grow"><div class="lab">Appointment</div><div style="margin-top:4px;font-weight:600">${esc(fmtWhen(l.apptAt))}</div></div><span class="chip s-appt">Appt</span></div></div>`:""}
   ${l.nextFollowUp?`<div class="coach" style="margin-top:12px"><div class="av">V</div><div class="grow"><div class="nm">Next follow-up</div><div class="msg">${rel(l.nextFollowUp).startsWith("in")?rel(l.nextFollowUp):`<b style="color:var(--red)">${rel(l.nextFollowUp)} — overdue</b>`}</div></div></div>`:""}
   <div class="card" style="margin-top:12px">
@@ -805,7 +903,7 @@ function exportStats(){ if(!S.calls.length){ toast("No calls logged yet"); retur
 /* ---------- SETTINGS ---------- */
 function viewSettings(){ const tt=S.textTemplates;
   return `
-  <div class="field"><label>Your name (used in scripts & texts)</label><input id="set-agent" value="${esc(S.agent)}"/></div>
+  <div class="field"><label>Your name (used in your texts)</label><input id="set-agent" value="${esc(S.agent)}"/></div>
   <div class="card"><div class="lab" style="margin-bottom:12px">Daily targets</div>
     <div class="row" style="gap:10px;align-items:flex-end">
       <div class="field grow" style="margin:0"><label>Dials</label><input id="t-dials" type="number" value="${S.targets.dials}"/></div>
@@ -819,10 +917,6 @@ function viewSettings(){ const tt=S.textTemplates;
       <div class="field grow" style="margin:0"><label>From (hour, 0-23)</label><input id="cw-start" type="number" min="0" max="23" value="${S.callWindow.start}"/></div>
       <div class="field grow" style="margin:0"><label>Until (hour, 1-24)</label><input id="cw-end" type="number" min="1" max="24" value="${S.callWindow.end}"/></div>
     </div></div>
-  <div class="card" style="margin-top:13px"><div class="lab" style="margin-bottom:8px">Call scripts</div>
-    <div class="tiny muted" style="margin-bottom:12px">Shown on the dial screen for the lead's stage. Tokens auto-fill: {first} {last} {agent} {product}</div>
-    ${[["open","Opening (new / contacted leads)"],["callback","Callback"],["appt","Appointment"],["quoted","Quoted"]].map(([k,lb])=>`<div class="field"><label>${lb}</label><textarea data-script="${k}">${esc(S.scripts[k]||"")}</textarea></div>`).join("")}
-  </div>
   <div class="card" style="margin-top:13px"><div class="lab" style="margin-bottom:8px">Follow-up text templates</div>
     <div class="tiny muted" style="margin-bottom:12px">Tokens auto-fill: {first} {last} {agent} {product}</div>
     ${[["vm","Voicemail follow-up"],["callback","Callback"],["appt","Appointment"],["quote","Quote sent"],["na","No answer"],["won","Closed won"],["generic","Generic"]].map(([k,lb])=>`<div class="field"><label>${lb}</label><textarea data-tpl="${k}">${esc(tt[k]||"")}</textarea></div>`).join("")}
@@ -849,7 +943,7 @@ function viewSettings(){ const tt=S.textTemplates;
 
 /* ============================================================ POWER SESSION ============================================================ */
 function startSession(opts){ opts=opts||{}; const q=NPC.queue(opts); if(!q.length){ toast(opts.due?"Nothing is due right now.":"No callable leads. Add or import some first."); return; }
-  session={ids:q.map(l=>l.id),idx:0,dials:0,contacts:0,appts:0,combo:0,start:Date.now(),due:!!opts.due}; Sound.play("start"); render(); }
+  session={ids:q.map(l=>l.id),idx:0,dials:0,contacts:0,appts:0,combo:0,start:Date.now(),due:!!opts.due}; Sound.play("start"); render(); autoDial(); }
 function endSession(){ if(session){ clearTimeout(session._t); } document.onkeydown=null; session=null; render(); }
 function startRapid(){ const q=NPC.queue(); if(!q.length){ toast("No callable leads. Add or import some first."); return; }
   session={ids:q.map(l=>l.id),idx:0,dials:0,contacts:0,appts:0,combo:0,start:Date.now(),mode:"rapid",auto:0}; Sound.play("start"); render(); }
@@ -896,11 +990,12 @@ function renderDialer(){ clearToast(); const app=document.getElementById("app");
   if(session.idx>=session.ids.length||session.done){ document.onkeydown=null; app.innerHTML=sessionSummary(); bind(); return; }
   const l=S.leads.find(x=>x.id===session.ids[session.idx]); if(!l){ session.idx++; renderDialer(); return; }
   const next=S.leads.find(x=>x.id===session.ids[session.idx+1]);
-  const ocs=SES_OCS; const script=NPC.script(l);
+  const ocs=SES_OCS;
   app.innerHTML=`<div class="dialer">
     <div class="row" style="padding:14px 14px 4px"><button class="btn btn-sm btn-ghost" data-act="endsession">✕ End</button>
       <div class="grow" style="text-align:center"><div class="lab">${session.due?"Due now":"Power Session"}</div><div class="num" style="font-weight:700;margin-top:2px">${session.idx+1} / ${session.ids.length}</div></div>
       <button class="btn btn-sm btn-ghost" data-act="skiplead" title="Skip without logging (S)">Skip ›</button></div>
+    ${IS_DESKTOP?"":`<div style="padding:6px 14px 0;text-align:center"><button class="btn btn-sm ${autoDialOn()?"btn-primary":"btn-ghost"}" data-autodial="1" aria-pressed="${autoDialOn()}">Auto-call next lead: ${autoDialOn()?"On":"Off"}</button></div>`}
     <div class="two" style="margin:8px 14px 0">
       <div class="stat"><div class="lab">Banked today</div><div class="v acc num" style="font-size:18px">${money(bankedToday())}</div></div>
       <div class="stat"><div class="lab">Session</div><div class="v num" style="font-size:18px">${session.contacts} contacts</div></div></div>
@@ -913,7 +1008,7 @@ function renderDialer(){ clearToast(); const app=document.getElementById("app");
       ${leadLocal(l)?`<div style="margin-top:8px">${localBadge(l)}</div>`:""}
       ${next?`<div class="lab" style="margin-top:12px">Next · ${esc(next.first)} ${esc(next.last)}</div>`:""}
     </div>
-    ${script?`<div style="padding:13px 16px 0"><div class="script"><div class="top" data-act="togglescript" role="button" aria-expanded="${S.showScript!==false}"><span class="lab">Script · ${esc(({open:"Opening",callback:"Callback",appt:"Appointment",quoted:"Quoted"})[NPC.scriptKey(l)])}</span><span class="tiny muted">${S.showScript!==false?"Hide":"Show"}</span></div>${S.showScript!==false?`<div class="body">${esc(script)}</div>`:""}</div></div>`:""}
+    <div style="padding:13px 16px 0">${profileCard(l,"padding:11px 13px")}</div>
     <div style="padding:13px 16px 0"><div class="card" style="text-align:left;padding:11px 13px"><div class="lab">Last note</div><div style="font-size:13px;margin-top:4px">${esc((l.notes&&l.notes[0]&&l.notes[0].body)||"No prior contact.")}</div></div></div>
     <div class="row" style="gap:10px;padding:13px 16px 4px"><button class="btn btn-call btn-block btn-lg" data-sescall="${l.id}">${CALL_LBL}</button><button class="btn btn-text btn-block btn-lg" data-sestext="${l.id}">${TEXT_LBL}</button></div>
     <div style="padding:8px 16px 0"><div class="lab" style="margin-bottom:7px">Quick text</div><div class="qtext">${[["vm","Voicemail"],["callback","Callback"],["appt","Appt"],["quote","Quote"],["won","Thanks"]].map(function(o){return `<button class="oc" data-sestextq="${l.id}" data-tk="${o[0]}">${o[1]}</button>`;}).join("")}</div></div>
@@ -952,7 +1047,7 @@ function pickOutcome(id){ const l=S.leads.find(x=>x.id===session.ids[session.idx
   const finish=()=>{ if(!session) return; if(offerText) suggestText(l,id,()=>advance()); else advance(); };
   setTimeout(()=>{ if(!session) return; if(id==="callback") scheduleSheet(l,finish); else finish(); },600);
 }
-function advance(){ if(!session) return; session._busy=false; const label=_undo&&_undo.label; session.idx++; if(session.idx>=session.ids.length) session.done=true; renderDialer(); if(label) undoToast(label); }
+function advance(){ if(!session) return; session._busy=false; const label=_undo&&_undo.label; session.idx++; if(session.idx>=session.ids.length) session.done=true; renderDialer(); if(label) undoToast(label); autoDial(); }
 function flash(txt,mile){ const o=document.getElementById("overlay"); o.innerHTML=`<div class="flash${mile?" mile":""}">${esc(txt)}</div>`; setTimeout(()=>{ if(o.querySelector(".flash")) o.innerHTML=""; },mile?900:650); }
 function sessionSummary(){ const rate=session.dials?Math.round(session.contacts/session.dials*100):0; const mins=Math.max(1,Math.round((Date.now()-session.start)/6e4));
   return `<div class="dialer" style="justify-content:center;align-items:center;text-align:center;padding:30px">
@@ -990,7 +1085,7 @@ function connectSheet(){ const u=SHARE_URL;
     <button class="copynum num" data-copynum="${esc(u)}" style="font-size:17px;width:100%;justify-content:center">${esc(u)} <span class="tiny" style="color:var(--acc)">copy</span></button>
     <div class="field" style="margin-top:16px"><label>2 &middot; The number you dial from (optional)</label><input id="dialfrom" type="tel" value="${esc(S.dialFrom||"")}" placeholder="Your phone number"/></div>
     <button class="btn btn-block btn-sm" data-act="savedialfrom">Save my dialing number</button>
-    <div class="tiny muted" style="margin-top:16px;line-height:1.7">On the phone: open that address, tap Share &rarr; <b>Add to Home Screen</b> so it opens like an app, then tap a lead's number to dial. Every call you log syncs straight back here.</div>`); }
+    <div class="tiny muted" style="margin-top:16px;line-height:1.7">On the phone: open that address, tap Share &rarr; <b>Add to Home Screen</b> so it opens like an app, then start a <b>Power Session</b>. BagBoard brings up each lead and starts the call for you: press <b>Call</b> when your phone asks, then tap the outcome when you hang up and the next lead dials. Everything you log, and every detail you add to a profile, syncs back here.</div>`); }
   else { sheet(`<h2>Pair your phone</h2>
     <div class="tiny muted" style="line-height:1.7">Phone pairing needs Wi-Fi sharing on. Quick steps:<br><br>
     1. Close the black BagBoard window.<br>2. Start BagBoard again (double-click the launcher).<br>3. At <b>"Share on your Wi-Fi?"</b> type <b>Y</b> and press Enter.<br>4. Come back here and tap <b>Pair your phone</b> again &mdash; your phone's address appears.</div>`); } }
@@ -1000,14 +1095,19 @@ function leadForm(l){ l=l||{};
   <div class="field"><label>Phone</label><input id="f-phone" type="tel" value="${esc(l.phone||"")}" placeholder="555-123-4567"/></div>
   <div class="row" style="gap:10px"><div class="field grow"><label>Product / interest</label><input id="f-product" value="${esc(l.product||"")}" placeholder="Product or service"/></div><div class="field grow"><label>Value $</label><input id="f-value" type="number" value="${l.value||""}" placeholder="1200"/></div></div>
   <div class="row" style="gap:10px"><div class="field grow"><label>Next follow-up</label><input id="f-next" type="datetime-local" value="${toLocalInput(l.nextFollowUp)}"/></div><div class="field grow"><label>Appointment</label><input id="f-appt" type="datetime-local" value="${toLocalInput(l.apptAt)}"/></div></div>
-  <div class="field"><label>Tags (comma separated)</label><input id="f-tags" value="${esc((l.tags||[]).join(", "))}" placeholder="aged, spanish, final-expense…"/></div>
+  <div class="field"><label>Tags (comma separated)</label><input id="f-tags" value="${esc((l.tags||[]).join(", "))}" placeholder="vip, referral, spanish…"/></div>
   <div class="row" style="gap:10px"><div class="field grow"><label>Source</label><input id="f-source" value="${esc(l.source||"")}" placeholder="Facebook, referral…"/></div><div class="field grow"><label>Company</label><input id="f-company" value="${esc(l.company||"")}"/></div></div>
+  <div class="lab" style="margin:16px 0 9px">Profile</div>
+  ${[0,2,4,6,8].map(i=>`<div class="row" style="gap:10px">${[PROFILE[i],PROFILE[i+1]].map(d=>`<div class="field grow"><label>${d[1]}</label><input id="f-p-${d[0]}" type="${d[2]}" maxlength="300" value="${esc((l.profile||{})[d[0]]||"")}"/></div>`).join("")}</div>`).join("")}
+  <div class="field"><label>Your own fields (one per line, Label: value)</label><textarea id="f-fields" style="min-height:74px" placeholder="Budget: 5,000&#10;Decision maker: Dana&#10;Renewal month: March">${esc(fieldsToText(l.fields))}</textarea></div>
   <button class="btn btn-primary btn-block btn-lg" data-act="${l.id?"updatelead":"createlead"}" data-id="${l.id||""}">${l.id?"Save":"Add lead"}</button>`;
 }
 function parseTags(s){ const seen={}; return String(s||"").split(/[,;\n]/).map(t=>t.trim().replace(/^#/,"").toLowerCase()).filter(t=>t&&!seen[t]&&(seen[t]=1)).slice(0,20); }
 function readLeadForm(){ const o={ first:val("f-first"),last:val("f-last"),phone:val("f-phone"),product:val("f-product"),
   value:parseInt(val("f-value"))||0,source:val("f-source"),company:val("f-company"),apptAt:fromLocalInput(val("f-appt")),tags:parseTags(val("f-tags")) };
-  if(document.getElementById("f-next")) o.nextFollowUp=fromLocalInput(val("f-next")); return o; }
+  if(document.getElementById("f-next")) o.nextFollowUp=fromLocalInput(val("f-next"));
+  if(document.getElementById("f-fields")){ o.profile={}; PROFILE.forEach(d=>{ const v=val("f-p-"+d[0]); if(v) o.profile[d[0]]=v; }); o.fields=parseFields(val("f-fields")); }
+  return o; }
 const val=id=>{ const e=document.getElementById(id); return e?e.value.trim():""; };
 
 function textMenu(l){ const opts=[["vm","Voicemail follow-up"],["callback","Callback ask"],["appt","Appt confirm"],["quote","Quote check-in"],["won","Thank you"],["generic","Generic"]];
@@ -1020,7 +1120,7 @@ function suggestText(l,ocId,after){ const body=NPC.text(l,ocId);
     <div class="card" style="margin-bottom:14px"><div style="font-size:13.5px;line-height:1.5">"${esc(body)}"</div></div>
     <button class="btn btn-primary btn-block btn-lg" data-suggestsend="1">${IS_DESKTOP?"Copy this text":"Send via Messages"}</button>
     <button class="btn btn-block btn-ghost" data-suggestskip="1" style="margin-top:10px">Skip — keep dialing</button>`,{locked:true});
-  document.querySelector("[data-suggestsend]").onclick=()=>{ closeSheet(); textLead(l,ocId); after&&after(); };
+  document.querySelector("[data-suggestsend]").onclick=()=>{ closeSheet(); if(session) session._skipAuto=true; /* the text is going out; don't start a call on top of it */ textLead(l,ocId); after&&after(); };
   document.querySelector("[data-suggestskip]").onclick=()=>{ closeSheet(); after&&after(); };
 }
 function stageSheet(l,bulk){ return `<h2>${bulk?`Move ${selected.size} lead${selected.size>1?"s":""} to…`:`Move ${esc(l.first)} to…`}</h2>
@@ -1045,18 +1145,48 @@ function pNorm(s){ let d=pDigits(s); if(d.length===11&&d[0]==="1") d=d.slice(1);
 function looksPhone(s){ const raw=String(s==null?"":s).trim(); if(!raw||/@/.test(raw)) return false;
   if(/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(raw)||/^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}/.test(raw)) return false;
   const d=pDigits(raw); return d.length===10||(d.length===11&&d[0]==="1"); }
-function mapCols(h){ const find=(pats,pref)=>{ let best=-1,bs=-1;
-    h.forEach((c,i)=>pats.forEach((p,pi)=>{ if(c.indexOf(p)>=0){ const sc=((pref&&pref.some(x=>c.indexOf(x)>=0))?100:0)+(20-pi); if(sc>bs){bs=sc;best=i;} } })); return best; };
-  return { phone:find(["mobile","cell","phone","tel","contact number","primary","number"],["mobile","cell"]),
-    first:find(["first","fname","given"]), last:find(["last","lname","surname","family"]),
-    name:find(["full name","name","contact","client","lead"]),
-    company:find(["company","business","organization","organisation","account"]),
-    product:find(["product","interest","plan","coverage"]),
-    value:find(["value","amount","premium","budget","deal","price"]),
-    source:find(["lead source","source","campaign","origin","referral"]),
-    tags:find(["tags","tag","labels","label","segment","list name"]),
-    stage:find(["stage","pipeline","status"]),
-    notes:find(["notes","note","comment","remark","description","memo"]) }; }
+/* Match CSV headers to fields. An exact header wins; each field refuses look-alike columns
+   ("Last Dispo" is not a last name, "Phone 1 - Value" is not a deal value); a column is claimed once. */
+function mapCols(h){ const taken={};
+  const find=(pats,o)=>{ o=o||{}; let best=-1,bs=-1;
+    h.forEach((c,i)=>{ if(!c||taken[i]||(o.avoid&&o.avoid.test(c))) return;
+      pats.forEach((p,pi)=>{ if(c.indexOf(p)<0) return;
+        const sc=(20-pi)+(c===p?400-10*pi:0)+(c.indexOf(p)===0?10:0)+((o.pref&&o.pref.some(x=>c.indexOf(x)>=0))?100:0);
+        if(sc>bs){ bs=sc; best=i; } }); });
+    if(best>=0) taken[best]=1; return best; };
+  const WHEN=/date|time|dispo|touch|seen|visit|order|purchase|login|update|modified|activity|attempt/;
+  const m={};
+  m.phone=find(["mobile","cell","phone","tel","contact number","primary","number"],{pref:["mobile","cell"],avoid:/fax|ext|policy|account|order|invoice|house|street|suite|unit|license|tax|ssn|\bid\b|ref/});
+  m.first=find(["first name","first","fname","given"],{avoid:WHEN});
+  m.last=find(["last name","last","lname","surname","family"],{avoid:new RegExp(WHEN.source+"|contact|call|note|stage|status")});
+  m.p_email=find(["email","e-mail"],{avoid:/status|opt|valid|bounce|date|sent|open/});
+  m.name=find(["full name","name","contact","client","lead"],{avoid:new RegExp(WHEN.source+"|company|business|organi|account|user|file|campaign|list|source|product|plan|agent|owner|assigned|middle|maiden|spouse|status|stage|type|method|number|phone|email|\\bid\\b|score|nick")});
+  m.company=find(["company","business","organization","organisation","account"],{avoid:/number|\bid\b|type|status|date/});
+  m.product=find(["product","interest","plan","coverage","service"],{avoid:/date|\bid\b/});
+  m.value=find(["deal value","value","amount","premium","price","revenue","budget","deal"],{avoid:/phone|mobile|cell|tel|zip|postal|date|time|number|\bid\b|count|score|stage|name/});
+  m.source=find(["lead source","source","campaign","origin","referral"],{avoid:/date|\bid\b/});
+  m.tags=find(["tags","tag","labels","label","segment","list name"]);
+  m.stage=find(["stage","pipeline","status"],{avoid:/date|time|email|opt/});
+  m.notes=find(["notes","note","comment","remark","description","memo"],{avoid:/date|time|count/});
+  m.p_title=find(["job title","title","position","role","occupation"],{avoid:/name|date/});
+  m.p_address=find(["street address","address line 1","address 1","address1","street","address"],{avoid:/email|e-mail|\bip\b|web|url|2|line 2|type/});
+  m.p_city=find(["city","town"],{avoid:/capacity|ethnicity/});
+  m.p_state=find(["state","province","region"],{avoid:/estate|statement|status|united/});
+  m.p_zip=find(["zip","postal","postcode"]);
+  m.p_birthday=find(["birthday","date of birth","dob","birth"]);
+  m.p_website=find(["website","web site","url","linkedin","facebook","instagram"]);
+  m.p_bestTime=find(["best time","call window","preferred time","time to call"]);
+  return m; }
+/* "$1,850", "1200.00", "2.5k" -> whole dollars. Phone numbers, dates and times are never money. */
+function parseMoney(s){ s=String(s==null?"":s).trim(); if(!s||looksPhone(s)) return 0;
+  if(/^\d{1,4}[-/]\d{1,2}[-/]\d{1,4}/.test(s)||/\d:\d\d/.test(s)) return 0;
+  const m=/^\(?-?\s*(?:usd|\$|\u00a3|\u20ac)?\s*([\d,]+(?:\.\d+)?)\s*(k|m)?\s*(?:usd)?\)?$/i.exec(s); if(!m) return 0;
+  let n=parseFloat(m[1].replace(/,/g,"")); if(m[2]) n*=(m[2].toLowerCase()==="k"?1e3:1e6);
+  n=Math.round(n); return (n>0&&n<=1e8)?n:0; }
+/* "Smith, John" -> John Smith; "John Smith, Jr." stays in order */
+function splitName(s){ s=String(s||"").trim(); const m=/^([^,]+),\s*([^,]+)$/.exec(s);
+  if(m&&!/^(jr|sr|ii|iii|iv|md|phd|esq|cpa|dds|rn)\.?$/i.test(m[2].trim())) return {first:m[2].trim(),last:m[1].trim()};
+  const p=s.replace(/,/g," ").split(/\s+/).filter(Boolean); return {first:p[0]||"",last:p.slice(1).join(" ")}; }
 /* map a CSV stage/status cell onto a BagBoard stage, or "" when it isn't one */
 function stageFromText(s){ s=String(s||"").trim().toLowerCase(); if(!s) return ""; if(STAGE[s]) return s;
   const byLabel={}; Object.keys(STAGE).forEach(k=>{ byLabel[STAGE[k].toLowerCase()]=k; }); if(byLabel[s]) return byLabel[s];
@@ -1074,38 +1204,46 @@ function importText(text){ const rows=parseCSV(text).filter(r=>r.some(c=>String(
   const stop=/^(yes|no|y|n|hot|warm|cold|new|old|true|false|lead|leads|client|customer|prospect|na|n\/a|none)$/i;
   let added=0,skipped=0,dupes=0;
   data.forEach(r=>{ const cell=i=>(i>=0&&i<r.length)?String(r[i]).trim():"";
-    const used={}; let first="",last="",phone="",product="",value=0,company="",source="",noteLead="",tags=[],stage=""; let phoneIdx=-1;
+    const used={}; let first="",last="",phone="",product="",value=0,company="",source="",noteLead="",tags=[],stage=""; let phoneIdx=-1; const prof={}, flds={}; let apptAt=null, nextAt;
     if(hasHeader){
       phoneIdx=(idx.phone>=0 && looksPhone(cell(idx.phone)))?idx.phone:r.findIndex(c=>looksPhone(c));
       if(phoneIdx>=0){ phone=cell(phoneIdx); used[phoneIdx]=1; }
       if(idx.first>=0){ first=cell(idx.first); used[idx.first]=1; }
       if(idx.last>=0){ last=cell(idx.last); used[idx.last]=1; }
-      if(!first&&!last&&idx.name>=0){ const p=cell(idx.name).split(/\s+/).filter(Boolean); first=p[0]||""; last=p.slice(1).join(" "); }
+      if(!first&&!last&&idx.name>=0){ const nm=splitName(cell(idx.name)); first=nm.first; last=nm.last; }
       if(idx.name>=0) used[idx.name]=1;
       if(idx.product>=0){ product=cell(idx.product); used[idx.product]=1; }
-      if(idx.value>=0){ value=Math.round(parseFloat(cell(idx.value).replace(/[^0-9.]/g,""))||0); used[idx.value]=1; }
+      if(idx.value>=0){ value=parseMoney(cell(idx.value)); used[idx.value]=1; }
       if(idx.company>=0){ company=cell(idx.company); used[idx.company]=1; }
       if(idx.source>=0){ source=cell(idx.source); used[idx.source]=1; }
       if(idx.notes>=0){ noteLead=cell(idx.notes); used[idx.notes]=1; }
       if(idx.tags>=0){ tags=parseTags(cell(idx.tags)); used[idx.tags]=1; }
       if(idx.stage>=0){ stage=stageFromText(cell(idx.stage)); if(stage) used[idx.stage]=1; }
+      /* profile: known contact columns, a second phone, and BagBoard's own date columns */
+      PROFILE.forEach(d=>{ const i=idx["p_"+d[0]]; if(i>=0&&i!==phoneIdx&&!used[i]){ used[i]=1; const v=cell(i); if(v) prof[d[0]]=v.slice(0,300); } });
+      for(let i=0;i<r.length;i++){ if(used[i]||!/phone|mobile|cell|\btel|number/.test(h0[i]||"")||!looksPhone(cell(i))) continue;
+        const d2=pNorm(cell(i)); prof.phone2=d2.length===10?d2.replace(/(\d{3})(\d{3})(\d{4})/,"$1-$2-$3"):d2; used[i]=1; break; }
+      [["apptat",v=>{apptAt=v;}],["nextfollowup",v=>{nextAt=v;}]].forEach(([hn,set])=>{ const i=h0.indexOf(hn); if(i<0) return; used[i]=1;
+        const t=Date.parse(cell(i)); if(!isNaN(t)) set(new Date(t).toISOString()); });
     } else {
       phoneIdx=r.findIndex(c=>looksPhone(c)); if(phoneIdx<0){ skipped++; return; } phone=r[phoneIdx]; used[phoneIdx]=1;
       const nameParts=[];
       r.slice(0,phoneIdx).forEach((x,i)=>{ x=String(x).trim(); if(x&&!/@/.test(x)&&pDigits(x).length<7&&!stop.test(x)){ nameParts.push(x); used[i]=1; } });
       const nm=nameParts.join(" ").split(/\s+/).filter(Boolean); first=nm[0]||"Lead"; last=nm.slice(1).join(" ");
       for(let i=phoneIdx+1;i<r.length;i++){ const x=String(r[i]).trim(); if(!product&&x&&!/@/.test(x)&&pDigits(x).length<7){ product=x; used[i]=1; break; } }
-      for(let i=phoneIdx+1;i<r.length;i++){ if(used[i]) continue; const v=Math.round(parseFloat(String(r[i]).replace(/[^0-9.]/g,""))||0); if(v>0){ value=v; used[i]=1; break; } }
+      for(let i=phoneIdx+1;i<r.length;i++){ if(used[i]) continue; const v=parseMoney(r[i]); if(v>0){ value=v; used[i]=1; break; } }
     }
     const np=pNorm(phone); if(np.length<10){ skipped++; return; }
     if(seen[np]){ dupes++; return; } seen[np]=1;
-    const extras=[]; for(let i=0;i<r.length;i++){ if(used[i]) continue; if(hasHeader&&/^(state|dials|createdat|lastcontact)$/.test(h0[i]||"")) continue; /* derived on export; don't echo into notes */
+    const extras=[]; for(let i=0;i<r.length;i++){ if(used[i]) continue; if(hasHeader&&/^(dials|createdat|lastcontact)$/.test(h0[i]||"")) continue; /* derived on export; don't echo back in */
       const v=String(r[i]==null?"":r[i]).trim(); if(!v) continue;
-      extras.push((hasHeader&&orig[i])?(orig[i]+": "+v):v); }
+      /* a named column nothing else claimed becomes one of the lead's own fields, so nothing in the CSV is lost */
+      if(hasHeader&&orig[i]&&Object.keys(flds).length<FIELD_MAX) flds[orig[i].slice(0,40)]=v.slice(0,500); else extras.push((hasHeader&&orig[i])?(orig[i]+": "+v):v); }
     const np2=[]; if(noteLead) np2.push(noteLead); if(extras.length) np2.push(extras.join(" · "));
     const noteBody=np2.join("\n").trim();
     const disp=np.length===10?np.replace(/(\d{3})(\d{3})(\d{4})/,"$1-$2-$3"):np;
-    const lead=newLead({first:first||"Lead",last:last,phone:disp,product:product,value:value,company:company,source:source||"Import",tags:tags});
+    const lead=newLead({first:first||"Lead",last:last,phone:disp,product:product,value:value,company:company,source:source||"Import",tags:tags,profile:prof,fields:flds});
+    if(apptAt) lead.apptAt=apptAt; if(nextAt) lead.nextFollowUp=nextAt;
     if(stage){ lead.stage=stage; if(DEAD.includes(stage)||stage==="won") lead.nextFollowUp=null; }
     if(noteBody) lead.notes=[{at:new Date().toISOString(),body:noteBody}];
     S.leads.push(lead); added++; });
@@ -1115,14 +1253,70 @@ function importSummary(res){ let m="Imported "+res.added+" lead"+(res.added!==1?
   if(x.length) m+=" ("+x.join(", ")+" skipped)"; return m+"."; }
 function doImport(){ const raw=(document.getElementById("imp")||{}).value||""; if(!raw.trim()){ toast("Nothing to import"); return; }
   snapshot("Import"); const res=importText(raw); save(); closeSheet(); go("leads"); if(res.added) undoToast(importSummary(res)); else toast(importSummary(res)); }
-function newLead(o){ return Object.assign({id:uid(),first:"",last:"",phone:"",product:"",value:0,source:"",company:"",stage:"new",tags:[],notes:[],lastContact:null,apptAt:null,nextFollowUp:new Date(Date.now()+HOUR).toISOString(),createdAt:new Date().toISOString()},o); }
+function newLead(o){ return Object.assign({id:uid(),first:"",last:"",phone:"",product:"",value:0,source:"",company:"",stage:"new",tags:[],notes:[],profile:{},fields:{},lastContact:null,apptAt:null,nextFollowUp:new Date(Date.now()+HOUR).toISOString(),createdAt:new Date().toISOString()},o); }
+
+/* ---------- client profile: standard contact details + your own fields (any business, any industry) ---------- */
+const PROFILE=[["email","Email","email"],["phone2","Other phone","tel"],["title","Job title / role","text"],["address","Street address","text"],["city","City","text"],
+  ["state","State / region","text"],["zip","ZIP / postal code","text"],["birthday","Birthday","text"],["website","Website / social","text"],["bestTime","Best time to reach","text"]];
+const FIELD_MAX=40;
+function profileRows(l){ const pr=l.profile||{}, f=l.fields||{}, rows=[];
+  PROFILE.forEach(d=>{ if(pr[d[0]]) rows.push([d[1],String(pr[d[0]]),d[0]]); });
+  Object.keys(f).forEach(k=>{ if(f[k]) rows.push([k,String(f[k]),""]); }); return rows; }
+function profileValue(key,v){
+  if(key==="email"&&/^[^\s@<>"]+@[^\s@<>"]+$/.test(v)) return `<a href="mailto:${esc(v)}">${esc(v)}</a>`;
+  if(key==="website"&&/^https?:\/\/[^\s<>"]+$/i.test(v)) return `<a href="${esc(v)}" target="_blank" rel="noopener noreferrer">${esc(v)}</a>`;
+  return esc(v); }
+function profileCard(l,style){ const rows=profileRows(l);
+  return `<div class="card prof" style="text-align:left;${style||""}">
+    <div class="row" style="justify-content:space-between;margin-bottom:6px"><div class="lab">Profile</div><span class="tiny muted num">${rows.length} detail${rows.length===1?"":"s"}</span></div>
+    ${rows.length?rows.map(r=>`<div class="prow"><span class="pk">${esc(r[0])}</span><span class="pv">${profileValue(r[2],r[1])}</span></div>`).join(""):`<div class="tiny muted" style="padding:2px 0 4px">Nothing yet. Add what you learn on each call and it stays with this person.</div>`}
+    <button class="btn btn-block btn-sm" data-adddetail="${l.id}" style="margin-top:9px">Add a detail</button></div>`; }
+function knownLabels(){ const seen={}, out=[]; PROFILE.forEach(d=>{ seen[d[1].toLowerCase()]=1; out.push(d[1]); });
+  S.leads.forEach(l=>Object.keys(l.fields||{}).forEach(k=>{ const lk=k.toLowerCase(); if(!seen[lk]){ seen[lk]=1; out.push(k); } })); return out.slice(0,80); }
+function detailSheet(id){ const l=S.leads.find(x=>x.id===id); if(!l) return;
+  sheet(`<h2>Add a detail</h2>
+    <div class="tiny muted" style="margin-bottom:14px">About ${esc(l.first)} ${esc(l.last)}. It is saved to their profile and shows every time you call them.</div>
+    <div class="field"><label>What is it?</label><input id="d-key" list="d-keys" maxlength="40" placeholder="Email, Birthday, Budget, Decision maker\u2026"/><datalist id="d-keys">${knownLabels().map(k=>`<option value="${esc(k)}"></option>`).join("")}</datalist></div>
+    <div class="field"><label>Detail (leave empty to remove it)</label><input id="d-val" maxlength="500"/></div>
+    <button class="btn btn-primary btn-block btn-lg" data-savedetail="${l.id}">Save detail</button>`); }
+function saveDetail(id){ const l=S.leads.find(x=>x.id===id); if(!l) return; const key=val("d-key"), v=val("d-val");
+  if(!key){ toast("Say what the detail is first (Email, Birthday\u2026)"); return; }
+  if(!l.profile) l.profile={}; if(!l.fields) l.fields={};
+  const std=PROFILE.find(d=>d[1].toLowerCase()===key.toLowerCase()||d[0].toLowerCase()===key.toLowerCase());
+  if(std){ if(v) l.profile[std[0]]=v.slice(0,300); else delete l.profile[std[0]]; }
+  else { const have=Object.keys(l.fields).find(k=>k.toLowerCase()===key.toLowerCase()), label=have||key.slice(0,40);
+    if(v){ if(!have&&Object.keys(l.fields).length>=FIELD_MAX){ toast("That's the most fields one lead can hold."); return; } l.fields[label]=v.slice(0,500); } else delete l.fields[label]; }
+  save(); closeSheet(); rerender(); toast(v?"Saved to profile.":"Removed."); }
+function fieldsToText(f){ return Object.keys(f||{}).map(k=>k+": "+f[k]).join("\n"); }
+function parseFields(t){ const out={}; String(t||"").split(/\n/).forEach(line=>{ const i=line.indexOf(":"); if(i<1) return;
+  const k=line.slice(0,i).trim().slice(0,40), v=line.slice(i+1).trim().slice(0,500); if(k&&v&&Object.keys(out).length<FIELD_MAX) out[k]=v; }); return out; }
+function rerender(){ if(session){ if(session.mode==="rapid") renderRapid(); else renderDialer(); } else render(); }
+/* ---------- phone dialing: the next lead starts its own call; the phone asks, you press Call ---------- */
+function autoDialOn(){ return !IS_DESKTOP&&devGet().autoDial!==false; }
+function autoDial(){ if(!session||session.mode||session.done||!autoDialOn()) return;
+  if(session._skipAuto){ session._skipAuto=false; return; }
+  const l=S.leads.find(x=>x.id===session.ids[session.idx]); if(!l||digits(l.phone).length<10||session._auto===l.id) return;
+  session._auto=l.id;
+  if(!inWindow(l)){ toast("Outside calling hours where this lead is. Tap Call to dial anyway."); return; }
+  callLead(l,{silent:true}); }
+document.addEventListener("visibilitychange",function(){ if(document.visibilityState!=="visible"||!session||session.mode||IS_DESKTOP) return;
+  const g=document.querySelector(".outcome-grid"); if(g&&!sheetOpen()){ try{ g.scrollIntoView({block:"center",behavior:"smooth"}); }catch(e){} } }); /* back from the call: the outcome buttons are waiting */
+function bindExtra(root){
+  root.querySelectorAll("[data-adddetail]").forEach(b=>b.onclick=()=>detailSheet(b.dataset.adddetail));
+  root.querySelectorAll("[data-savedetail]").forEach(b=>b.onclick=()=>saveDetail(b.dataset.savedetail));
+  root.querySelectorAll("[data-reload]").forEach(b=>b.onclick=()=>location.reload());
+  root.querySelectorAll("[data-linkedseen]").forEach(b=>b.onclick=()=>{ devSet("linkedSeen",true); render(); });
+  root.querySelectorAll("[data-autodial]").forEach(b=>b.onclick=()=>{ devSet("autoDial",!autoDialOn()); renderDialer(); toast(autoDialOn()?"Auto-call is on: each new lead starts its own call.":"Auto-call is off: tap Call for each lead."); }); }
 
 /* ---------- export / backup / restore ---------- */
-function leadsToCSV(list){ const cols=["first","last","phone","state","product","value","stage","tags","source","company","apptAt","nextFollowUp","lastContact","createdAt","dials","notes"];
+function leadsToCSV(list){ const base=["first","last","phone","state","product","value","stage","tags","source","company","apptAt","nextFollowUp","lastContact","createdAt","dials","notes"];
+  const pcols=PROFILE.filter(d=>d[0]!=="state").map(d=>d[0]); const fseen={}, fcols=[]; const taken={}; base.concat(pcols).forEach(c=>{ taken[c.toLowerCase()]=1; });
+  list.forEach(l=>Object.keys(l.fields||{}).forEach(k=>{ if(!fseen[k]&&!taken[k.toLowerCase()]){ fseen[k]=1; fcols.push(k); } }));
+  const cols=base.concat(pcols,fcols);
   const cell=v=>{ v=v==null?"":String(v); return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; };
   const dialsBy={}; S.calls.forEach(c=>{ dialsBy[c.leadId]=(dialsBy[c.leadId]||0)+1; });
-  const get=(l,k)=>k==="state"?leadState(l):k==="tags"?(l.tags||[]).join("; "):k==="dials"?(dialsBy[l.id]||0):k==="notes"?(l.notes||[]).map(n=>n.body).filter(Boolean).join(" | "):l[k];
-  return [cols.join(",")].concat(list.map(l=>cols.map(k=>cell(get(l,k))).join(","))).join("\n"); }
+  const get=(l,k)=>fseen[k]?(l.fields||{})[k]:pcols.indexOf(k)>=0?(l.profile||{})[k]:k==="state"?((l.profile||{}).state||leadState(l)):k==="tags"?(l.tags||[]).join("; "):k==="dials"?(dialsBy[l.id]||0):k==="notes"?(l.notes||[]).map(n=>n.body).filter(Boolean).join(" | "):l[k];
+  return [cols.map(cell).join(",")].concat(list.map(l=>cols.map(k=>cell(get(l,k))).join(","))).join("\n"); }
 function exportCSV(){ if(!S.leads.length){ toast("No leads to export"); return; } download("bagboard-leads-"+dayKey(Date.now())+".csv",leadsToCSV(S.leads),"text/csv"); }
 function backupFile(){ S.lastBackup=Date.now(); save(); download("bagboard-backup-"+dayKey(Date.now())+".json",JSON.stringify(S),"application/json"); }
 function handleFile(input,cb){ const f=input.files&&input.files[0]; if(!f) return; const r=new FileReader();
@@ -1143,7 +1337,7 @@ function loadSample(){ const s=[["Margaret","Holloway","555-207-4419","Premium P
   S.seeded=true; save(); go("dashboard"); toast(`${NPC.name} added 6 sample leads.`); }
 
 /* ============================================================ BIND ============================================================ */
-function bind(){ const root=document.body;
+function bind(){ const root=document.body; bindExtra(root);
   root.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>go(b.dataset.nav));
   root.querySelectorAll("[data-filter]").forEach(b=>b.onclick=()=>{ leadFilter=b.dataset.filter; render(); });
   const srch=document.getElementById("lead-search"); if(srch) srch.oninput=e=>{ leadSearch=e.target.value; fillLeadList(); };
@@ -1155,7 +1349,6 @@ function bind(){ const root=document.body;
     if(a==="session") startSession();
     else if(a==="sessiondue") startSession({due:true});
     else if(a==="skiplead") skipLead();
-    else if(a==="togglescript"){ S.showScript=!(S.showScript!==false); save(); renderDialer(); }
     else if(a==="exportstats") exportStats();
     else if(a==="bulktag"){ if(!selected.size){ toast("Select some leads first"); return; } sheet(`<h2>Tag ${selected.size} lead${selected.size>1?"s":""}</h2>
       <div class="field"><label>Add tags (comma separated)</label><input id="bulk-tags" placeholder="aged, spanish…"/></div>
@@ -1189,7 +1382,7 @@ function bind(){ const root=document.body;
     else if(a==="savesettings") saveSettings();
     else if(a==="toggle-sound"){ S.sound=(S.sound===false); save(); if(S.sound) Sound.play("contact"); render(); }
     else if(a==="loadsample") loadSample();
-    else if(a==="wipe"){ if(confirm("Erase ALL leads and data on this device?")){ snapshot("Erase everything"); S=blankState(); save(); go("dashboard"); undoToast("Erased everything."); } }
+    else if(a==="wipe"){ if(confirm(SYNC?"Erase ALL leads and data? Paired devices sharing this list are cleared too.":"Erase ALL leads and data on this device?")){ snapshot("Erase everything"); S=blankState(); save(); go("dashboard"); undoToast("Erased everything."); } }
     else if(a==="toggleselect"){ bulkMode=!bulkMode; selected.clear(); render(); }
     else if(a==="bulkstage"){ if(!selected.size){ toast("Select some leads first"); return; } sheet(stageSheet(null,true)); }
     else if(a==="bulkdelete"){ if(!selected.size){ toast("Select some leads first"); return; } if(confirm("Delete "+selected.size+" lead(s)?")){ const n=selected.size; snapshot("Delete "+n+" lead"+(n>1?"s":"")); S.leads=S.leads.filter(l=>!selected.has(l.id)); selected.clear(); bulkMode=false; save(); go("leads"); undoToast("Deleted "+n+"."); } }
@@ -1220,7 +1413,6 @@ function ensureFile(id){ let fi=document.getElementById(id); if(!fi){ fi=documen
 function saveSettings(){ S.agent=val("set-agent")||"You"; S.targets.dials=parseInt(val("t-dials"))||0; S.targets.contacts=parseInt(val("t-contacts"))||0; S.targets.appts=parseInt(val("t-appts"))||0;
   let cs=parseInt(val("cw-start")), ce=parseInt(val("cw-end")); if(isNaN(cs)) cs=8; if(isNaN(ce)) ce=21; cs=Math.min(23,Math.max(0,cs)); ce=Math.min(24,Math.max(cs+1,ce)); S.callWindow={start:cs,end:ce};
   document.querySelectorAll("[data-tpl]").forEach(t=>{ S.textTemplates[t.dataset.tpl]=t.value; });
-  document.querySelectorAll("[data-script]").forEach(t=>{ S.scripts[t.dataset.script]=t.value; });
   save(); toast("Settings saved."); }
 
 /* ---------- boot ---------- */
