@@ -48,13 +48,13 @@ macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/JAMMx2/bagboard/mai
 
 ## Get it running — one double-click
 
-**Mac:** download **[`Start-BagBoard-Mac.command`](https://github.com/JAMMx2/bagboard/raw/main/Start-BagBoard-Mac.command)** and double-click it (first time: right-click, Open). It uses the Ruby that ships with macOS, so there is nothing to install. Steps in [SETUP-GUIDE-MAC.md](SETUP-GUIDE-MAC.md).
+**Mac:** download **[`BagBoard.zip`](https://github.com/JAMMx2/bagboard/releases/latest/download/BagBoard.zip)**, open it, and in the `bagboard` folder double-click **`Start-BagBoard-Mac.command`**. The first time only, right-click it → **Open** → **Open** (on macOS 15 or later, if there's no Open button, go to **System Settings → Privacy & Security** and click **Open Anyway**). It uses the Ruby built into macOS, so there is nothing to install; on a Mac without Ruby it opens BagBoard without phone sync. Prefer Terminal? One line in [SETUP-GUIDE-MAC.md](SETUP-GUIDE-MAC.md).
 
 **Windows (easiest):** download **[`BagBoard.bat`](https://github.com/JAMMx2/bagboard/releases/latest/download/BagBoard.bat)** and **double-click it**. That's the whole setup — it launches and opens in your browser. No unzip, no install, no admin. *(If Windows shows a "protected your PC" box the first time, click **More info -> Run anyway**.)*
 
 **Any computer or phone:** download **[index.html](https://github.com/JAMMx2/bagboard/raw/main/index.html)** and open it in any browser — that's the entire app.
 
-**Whole project (developers):** grab **[the latest release](https://github.com/JAMMx2/bagboard/releases/latest)** (`bagboard.zip`) or clone the repo. `SETUP-GUIDE.md` has step-by-step instructions.
+**Whole project (developers):** grab **[the latest release](https://github.com/JAMMx2/bagboard/releases/latest)** (`BagBoard.zip`) or clone the repo. `SETUP-GUIDE.md` has step-by-step instructions.
 
 > First thing in the app: open **Settings**, set your name, then **Add** or **Import** your leads.
 

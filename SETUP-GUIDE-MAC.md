@@ -1,8 +1,12 @@
 # BagBoard - Setup Guide (macOS)
 
-> **Easiest for anyone:** download **Start-BagBoard-Mac.command** and double-click it.
+> **Easiest for anyone:** download **[BagBoard.zip](https://github.com/JAMMx2/bagboard/releases/latest/download/BagBoard.zip)**,
+> open it, and double-click **Start-BagBoard-Mac.command** in the `bagboard` folder.
 > The first time only, **right-click it → Open → Open** (macOS asks once about an
-> unidentified developer). Everything below is the manual / from-source route.
+> unidentified developer; on macOS 15 or later, if there's no Open button, go to **System Settings → Privacy & Security** and click **Open Anyway**).
+> Download the zip, not the `.command` file on its own: a browser saves a single file
+> without permission to run, and macOS then refuses to open it.
+> Everything below is the manual / from-source route.
 
 BagBoard is a call CRM that runs on your Mac at http://localhost:8753.
 No login, no fees. You work leads on screen and dial them on your phone.
@@ -30,7 +34,7 @@ Keep these files together (e.g. a "BagBoard" folder in your home folder):
 
 Double-click `Start-BagBoard-Mac.command`. Terminal opens and your browser opens
 BagBoard. **First time only:** if macOS says it's from an unidentified developer,
-**right-click the file → Open → Open** (you only do this once). Keep the Terminal
+**right-click the file → Open → Open** (you only do this once; on macOS 15 or later, if there's no Open button, go to **System Settings → Privacy & Security** and click **Open Anyway**). Keep the Terminal
 window open while you work; close it to stop. If BagBoard is already running,
 double-clicking again just reopens it.
 
