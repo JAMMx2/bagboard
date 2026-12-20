@@ -8,6 +8,10 @@ that way: no npm packages, no CDN includes, no external calls.
 Open `index.html` in any browser. That's the whole dev loop. (On Windows you can
 also double-click `Start-BagBoard-Windows.bat` to run it at http://localhost:8753.)
 
+## After changing `index.html`
+- `python3 tools/build-bat.py` so the one-file Windows launcher (`BagBoard.bat`) carries the same app.
+- `python3 tests/test_app.py` and `python3 tests/test_sync.py`. They need Playwright (`pip install playwright && playwright install chromium`); the sync test also needs Ruby. They are for development only and are never loaded by the app.
+
 ## Guidelines
 - Keep it dependency-free and offline-only. All data stays in the browser's localStorage.
 - Escape every piece of user-controlled data with `esc()` before putting it in `innerHTML`.

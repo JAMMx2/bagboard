@@ -28,3 +28,8 @@ soon as we can.
   read/write that data — this is a convenience gate, not strong auth. Use sharing only on **trusted**
   networks and keep BagBoard **private** (the default) on public/guest Wi-Fi. Opened as a plain file,
   the app remains fully offline with no network calls.
+- **Client profiles (v1.4):** profile details and your own fields are stored the same way as the rest
+  of a lead: unencrypted in the browser's localStorage, and, when the launcher is running, in the
+  shared data file (`%USERPROFILE%\BagBoard-data.json` on Windows, `~/BagBoard-data.json` on a Mac).
+  While shared on Wi-Fi they cross your network over plain HTTP. Do not put government ID numbers,
+  card or bank numbers, or medical details in a profile.

@@ -5,7 +5,7 @@
 **A single-file call CRM. No login, no servers, no monthly fees.**
 Your leads live in your own browser; you dial them from your own phone.
 
-[![Download](https://img.shields.io/badge/Download-v1.3.0-2ea44f?style=for-the-badge)](https://github.com/JAMMx2/bagboard/releases/latest)
+[![Download](https://img.shields.io/badge/Download-v1.4.0-2ea44f?style=for-the-badge)](https://github.com/JAMMx2/bagboard/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=for-the-badge)](LICENSE)
 ![Single file](https://img.shields.io/badge/single_file-~114_KB-6b7280?style=for-the-badge)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-2ea44f?style=for-the-badge)
@@ -48,6 +48,8 @@ macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/JAMMx2/bagboard/mai
 
 ## Get it running — one double-click
 
+**Mac:** download **[`Start-BagBoard-Mac.command`](https://github.com/JAMMx2/bagboard/raw/main/Start-BagBoard-Mac.command)** and double-click it (first time: right-click, Open). It uses the Ruby that ships with macOS, so there is nothing to install. Steps in [SETUP-GUIDE-MAC.md](SETUP-GUIDE-MAC.md).
+
 **Windows (easiest):** download **[`BagBoard.bat`](https://github.com/JAMMx2/bagboard/releases/latest/download/BagBoard.bat)** and **double-click it**. That's the whole setup — it launches and opens in your browser. No unzip, no install, no admin. *(If Windows shows a "protected your PC" box the first time, click **More info -> Run anyway**.)*
 
 **Any computer or phone:** download **[index.html](https://github.com/JAMMx2/bagboard/raw/main/index.html)** and open it in any browser — that's the entire app.
@@ -63,10 +65,11 @@ macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/JAMMx2/bagboard/mai
 - Full pipeline: New -> Contacted -> Callback -> Appt -> Quoted -> Closed, with follow-ups scheduled for you.
 - Hand-dial friendly: tap-to-call on a phone; on a computer it copies the number to dial by hand and copies a ready-to-send follow-up text.
 - **Rapid Dial** mode: blitz a whole list — big number, tap to copy, Spacebar to advance, keys 1-5 to log an outcome, and optional hands-free auto-advance.
-- **Use it on your phone**: turn on Wi-Fi sharing and open BagBoard on your phone (same network) to dial numbers straight from there.
+- **Use it on your phone**: turn on Wi-Fi sharing, open BagBoard on your phone (same network) and start a Power Session. Each lead starts its own call: press **Call** when the phone asks, tap the outcome when you hang up, and the next one dials.
 - **Knows where your leads are**: reads the area code to show each lead's local time and state, flags anyone outside your calling hours, and sorts them to the back of the queue.
 - **Callbacks on your terms**: pick *when* (in an hour, tomorrow 9 AM, exact time) as you log the call; a "due now" queue on the dashboard runs just the leads whose time has come.
-- Tags, call scripts per stage, keyboard shortcuts for every outcome, and one-tap **Undo** for anything you didn't mean to do.
+- **A profile on every person**: email, address, birthday, job title, best time to reach, plus any fields of your own (budget, decision maker, renewal month). Add a detail mid-call and it is there next time. CSV columns BagBoard doesn't recognise become fields instead of being dropped.
+- Tags, keyboard shortcuts for every outcome, and one-tap **Undo** for anything you didn't mean to do.
 - Search, sort, filter (tag, state, call-now), multi-select, de-dupe. An agenda of what's due. Stats: contact/appointment rates, a 7-day chart, pipeline, personal bests, and a daily CSV export.
 - Stays motivating — a daily-goal ring, streaks, in-session momentum, and subtle (toggleable) sound cues.
 - CSV import/export and one-click local backup. **Nothing ever leaves your machine.**
@@ -75,9 +78,10 @@ macOS / Linux: `curl -fsSL https://raw.githubusercontent.com/JAMMx2/bagboard/mai
 Everything is stored in your browser's `localStorage` on the device you use — no accounts, no network calls, no tracking. Clearing your browser wipes it, so use **Settings -> Download backup** now and then. See [SECURITY.md](SECURITY.md) and the [security audit](AUDIT.md).
 
 ## Dial from your phone (pair it)
-Launch BagBoard with **BagBoard.bat** (or `server.ps1`) and type **Y** at "Share on your Wi-Fi?". It prints an address like `http://192.168.1.20:8753`. Open that on your phone (same Wi-Fi) and:
+Launch BagBoard with **BagBoard.bat** (or `server.ps1`; on a Mac, `Start-BagBoard-Mac.command` or `ruby server.rb`) and type **Y** at "Share on your Wi-Fi?". It prints an address like `http://192.168.1.20:8753`. Open that on your phone (same Wi-Fi) and:
 
-- You dial the **same leads** as the computer — tap a number and your phone places the call with **your own number** (no VoIP, no fees).
+- You dial the **same leads** as the computer with **your own number** (no VoIP, no fees). In a Power Session, **Auto-call next lead** starts each call for you. A phone will not place a call without a tap, so an iPhone asks and you press **Call**; an Android phone opens its dialer with the number filled in. BagBoard cannot see whether the call connected, so you tap the outcome yourself.
+- Both devices can work at the same time. Changes are **merged**, not overwritten: the newest change to a lead wins, call logs from both devices are kept, and a delete on one device stays deleted on the other.
 - Outcomes you log on the phone **sync back** to the computer, and vice-versa. The host PC holds the shared database (`BagBoard-data.json` in your user folder), so your list also survives a browser-cache wipe.
 - Tap Share → **Add to Home Screen** so it opens like an app.
 

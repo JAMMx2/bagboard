@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.4.0 — 2026-12
+
+BagBoard is a dial CRM for any business that works a phone list. Nothing in it assumes an industry.
+
+- **Client profiles.** Every lead has a profile: email, other phone, job title, address, city, state, ZIP, birthday, website, best time to reach, plus **your own fields** (any label you like, up to 40 per lead). The profile shows on the lead view and on the dial screen, and **Add a detail** saves what you learn mid-call. Search covers profile text; CSV export includes it.
+- **CSV import builds the profile.** Email, address, birthday and similar columns land in the profile. Any other named column becomes one of the lead's own fields instead of being pushed into a note. BagBoard's own export re-imports cleanly, including appointment and follow-up times.
+- **Import fixes** (each one reproduced on 1.3.0 before fixing):
+  - A Google Contacts export (`Phone 1 - Value`) no longer turns the phone number into a billion-dollar deal value.
+  - A date such as `2024-01-15` is never read as money.
+  - A `Last Dispo` (or `Last Contact`, `Last Call`) column is no longer mistaken for the last name.
+  - `Smith, John` imports as John Smith.
+  - `Company Name` is no longer mistaken for a person's name.
+- **Phone dialing: Auto-call next lead.** In a Power Session on a phone, each new lead starts its own call. The phone asks and you press Call; when you come back, the outcome buttons are in view; tap one and the next lead dials. It will not auto-dial a lead outside your calling hours, and it stands down when you choose to send the follow-up text. Switch it off on the dial screen (the setting is per device).
+- **Phone sync no longer loses work.** Before, each device overwrote the shared list with its own copy, so a computer import could vanish when the phone logged a call (reproduced in `tests/test_sync.py` against 1.3.0). Now the two copies are merged: newest change to a lead wins, call logs are combined, deletes and undos stick on both devices, a settings edit is not reverted by the other device, and a device that was offline merges its work when it reconnects.
+- **Mac support.** `server.rb` and `Start-BagBoard-Mac.command` (from PR #1) give Macs the same local server and phone sync as Windows.
+- **Removed: call scripts.** The script panel on the dial screen and the script editor in Settings are gone; the profile takes that space. Script text already saved in your data is left untouched.
+- **Data version 4.** Older data and backups upgrade in place.
+- **Developer:** `tools/build-bat.py` rebuilds `BagBoard.bat` from `index.html`; `tests/` holds browser tests for import, profiles, auto-call and two-device sync.
+
+Not in this release: the per-source stats and calendar (.ics) export from the August branch (PR #2). This release has not been run on a real Windows PC, Mac or iPhone; see the PR notes.
+
 ## 1.3.0 — 2026-10
 
 - **Undo.** Every outcome, skip, delete, stage move, tag change, import, de-dupe, restore and erase now shows an **Undo** button (or press **Ctrl/Cmd+Z**). Undoing inside a session also steps the session back to that lead.
